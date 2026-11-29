@@ -120,6 +120,44 @@ public class FolderTreeTests
         Assert.Equal([@"D:\Photos"], tree.GetSources().Select(s => s.Root));
     }
 
+    /// <summary>Mimics a TwoWay x:Bind: every IsChecked change notification is written straight back.</summary>
+    private static void EchoLikeBinding(FolderNode n)
+    {
+        n.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(FolderNode.IsChecked)) n.IsChecked = n.IsChecked; };
+        foreach (var c in n.Children) EchoLikeBinding(c);
+    }
+
+    [Fact]
+    public void Binding_write_back_does_not_retoggle_or_recurse()
+    {
+        // Regression: the setter used to treat every write as a click → endless toggling → stack overflow.
+        var (tree, d) = Build();
+        var photos = Child(d, "Photos");
+        Child(photos, "2020");
+        Child(d, "Docs");
+        EchoLikeBinding(d);
+
+        photos.IsChecked = true;                      // user click
+        Assert.Equal(CheckState.Checked, photos.State);
+        Assert.Equal(CheckState.Indeterminate, d.State);
+        Assert.True(photos.IsSource);
+
+        photos.IsChecked = photos.IsChecked;          // pure write-back: no change
+        Assert.Equal(CheckState.Checked, photos.State);
+    }
+
+    [Fact]
+    public void Clicking_indeterminate_checkbox_checks_it()
+    {
+        var (tree, d) = Build();
+        var photos = Child(d, "Photos");
+        tree.Toggle(photos);
+        Assert.Equal(CheckState.Indeterminate, d.State);
+        d.IsChecked = false;                          // what a two-state CheckBox writes when clicked from indeterminate
+        Assert.Equal(CheckState.Checked, d.State);
+        Assert.True(d.IsSource);
+    }
+
     [Fact]
     public void Checkbox_write_toggles_and_raises_change()
     {

@@ -80,20 +80,29 @@ public sealed class FolderTree
         return changed;
     }
 
+    /// <summary>True while <see cref="Toggle"/> is updating states (binding write-backs are ignored then).</summary>
+    public bool IsToggling { get; private set; }
+
     /// <summary>The user clicked a checkbox.</summary>
     public void Toggle(FolderNode node)
     {
-        if (node.State != CheckState.Checked)
+        if (IsToggling) return;
+        IsToggling = true;
+        try
         {
-            bool insideSource = Ancestors(node).Any(a => a.IsSource);
-            if (!insideSource) node.IsSource = true;
-            SetSubtree(node, CheckState.Checked, clearSources: false);
+            if (node.State != CheckState.Checked)
+            {
+                bool insideSource = Ancestors(node).Any(a => a.IsSource);
+                if (!insideSource) node.IsSource = true;
+                SetSubtree(node, CheckState.Checked, clearSources: false);
+            }
+            else
+            {
+                SetSubtree(node, CheckState.Unchecked, clearSources: true);
+            }
+            UpdateAncestors(node);
         }
-        else
-        {
-            SetSubtree(node, CheckState.Unchecked, clearSources: true);
-        }
-        UpdateAncestors(node);
+        finally { IsToggling = false; }
         RaiseChanged();
     }
 
@@ -201,13 +210,27 @@ public sealed class FolderNode : INotifyPropertyChanged
         internal set { if (_isSource != value) { _isSource = value; OnPropertyChanged(); } }
     }
 
-    /// <summary>For TwoWay checkbox binding. Any write is a user click; the value itself is ignored.</summary>
+    /// <summary>
+    /// For TwoWay checkbox binding. The binding also writes back every value it receives from us,
+    /// so only a write that differs from the current state counts as a user click; writes made
+    /// while a toggle is in progress are ignored. (A two-state CheckBox clicked while
+    /// indeterminate writes false; that click means "check".)
+    /// </summary>
     public bool? IsChecked
     {
         get => _state switch { CheckState.Checked => true, CheckState.Unchecked => false, _ => null };
         set
         {
+            if (_tree.IsToggling) return;
+            bool isClick = value switch
+            {
+                true => _state != CheckState.Checked,
+                false => _state != CheckState.Unchecked,
+                null => false,
+            };
+            if (!isClick) return;
             _tree.Toggle(this);
+            // The CheckBox may now show a different value than our state (indeterminate → false); resync it.
             _tree.Post(() => OnPropertyChanged(nameof(IsChecked)));
         }
     }
