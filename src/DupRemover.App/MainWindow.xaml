@@ -1,0 +1,331 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="DupRemover.App.MainWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:DupRemover.App"
+    xmlns:core="using:DupRemover.Core"
+    Title="Duplicate File Remover">
+
+    <Grid x:Name="RootGrid">
+        <Grid.Resources>
+            <Style x:Key="CardBorder" TargetType="Border">
+                <Setter Property="Padding" Value="16,12" />
+                <Setter Property="CornerRadius" Value="6" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />
+                <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
+            </Style>
+        </Grid.Resources>
+        <ContentControl x:Name="MainHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="380" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- ================= Left: sources ================= -->
+                <ContentControl x:Name="TreeHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
+                    <Grid Padding="16,16,8,16" RowSpacing="8">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <TextBlock Text="Drives and folders" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="Check folders to scan. Each folder you check is a source; uncheck subfolders to exclude them." />
+                        <Border Grid.Row="2" CornerRadius="6" BorderThickness="1"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                            <TreeView x:Name="FolderTreeView" SelectionMode="None" CanDragItems="False" AllowDrop="False"
+                                      ItemsSource="{x:Bind Tree.Roots}" Expanding="FolderTreeView_Expanding">
+                                <TreeView.ItemTemplate>
+                                    <DataTemplate x:DataType="core:FolderNode">
+                                        <TreeViewItem ItemsSource="{x:Bind Children}"
+                                                      HasUnrealizedChildren="{x:Bind HasUnrealizedChildren, Mode=OneWay}"
+                                                      AutomationProperties.Name="{x:Bind Name}">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <CheckBox IsChecked="{x:Bind IsChecked, Mode=TwoWay}" MinWidth="0" Padding="0"
+                                                          VerticalAlignment="Center" AutomationProperties.Name="{x:Bind Name}" />
+                                                <FontIcon Glyph="{x:Bind local:Ui.NodeGlyph(Kind)}" FontSize="16" VerticalAlignment="Center" />
+                                                <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center"
+                                                           FontWeight="{x:Bind local:Ui.SourceWeight(IsSource), Mode=OneWay}" />
+                                                <Border Visibility="{x:Bind local:Ui.Vis(IsSource), Mode=OneWay}" VerticalAlignment="Center"
+                                                        CornerRadius="4" Padding="6,0" Background="{ThemeResource AccentFillColorDefaultBrush}">
+                                                    <TextBlock Text="source" FontSize="11" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                                </Border>
+                                            </StackPanel>
+                                        </TreeViewItem>
+                                    </DataTemplate>
+                                </TreeView.ItemTemplate>
+                            </TreeView>
+                        </Border>
+                        <TextBlock Grid.Row="3" x:Name="SourcesHeader" Text="Sources (0)" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <ScrollViewer Grid.Row="4" MaxHeight="120" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl x:Name="SourcesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="x:String">
+                                        <TextBlock Text="{x:Bind}" TextTrimming="CharacterEllipsis" FontSize="12" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+                </ContentControl>
+
+                <!-- ================= Right: options, progress, results ================= -->
+                <Grid Grid.Column="1" Padding="8,16,16,16" RowSpacing="12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <ContentControl x:Name="OptionsHost" HorizontalContentAlignment="Stretch" IsTabStop="False">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="1.3*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border Style="{StaticResource CardBorder}">
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="Comparison scope" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <RadioButton x:Name="ScopeAll" GroupName="Scope" IsChecked="True">
+                                        <TextBlock TextWrapping="Wrap" Text="Compare files from all source folders" />
+                                    </RadioButton>
+                                    <RadioButton x:Name="ScopeWithin" GroupName="Scope">
+                                        <TextBlock TextWrapping="Wrap" Text="Compare only files within the same source folder and its subfolders" />
+                                    </RadioButton>
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="1" Style="{StaticResource CardBorder}">
+                                <StackPanel Spacing="0">
+                                    <TextBlock Text="Find duplicate files on the basis of their properties" TextWrapping="Wrap"
+                                               Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
+                                    <CheckBox x:Name="PropName" Content="File name" Click="Option_Click" />
+                                    <CheckBox x:Name="PropExt" Content="File extension" Click="Option_Click" />
+                                    <CheckBox x:Name="PropSize" Content="File size" Click="Option_Click" />
+                                    <CheckBox x:Name="PropContent" Content="File Content: SHA-1 (160-Bit) Match 100%" Click="Option_Click" />
+                                </StackPanel>
+                            </Border>
+
+                            <Border Grid.Column="2" Style="{StaticResource CardBorder}">
+                                <Grid ColumnSpacing="8" RowSpacing="6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <TextBlock Grid.ColumnSpan="3" Text="Scan filters" Style="{StaticResource BodyStrongTextBlockStyle}" />
+
+                                    <TextBlock Grid.Row="1" Text="Min size" VerticalAlignment="Center" />
+                                    <NumberBox Grid.Row="1" Grid.Column="1" x:Name="MinSizeBox" Value="1" Minimum="0"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten" />
+                                    <ComboBox Grid.Row="1" Grid.Column="2" x:Name="MinUnit" SelectedIndex="0" MinWidth="80">
+                                        <x:String>B</x:String><x:String>KB</x:String><x:String>MB</x:String><x:String>GB</x:String>
+                                    </ComboBox>
+
+                                    <TextBlock Grid.Row="2" Text="Max size" VerticalAlignment="Center" />
+                                    <NumberBox Grid.Row="2" Grid.Column="1" x:Name="MaxSizeBox" PlaceholderText="None" Minimum="0"
+                                               SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten" />
+                                    <ComboBox Grid.Row="2" Grid.Column="2" x:Name="MaxUnit" SelectedIndex="2" MinWidth="80">
+                                        <x:String>B</x:String><x:String>KB</x:String><x:String>MB</x:String><x:String>GB</x:String>
+                                    </ComboBox>
+
+                                    <TextBlock Grid.Row="3" Text="Include" VerticalAlignment="Center" />
+                                    <TextBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" x:Name="IncludeExtBox"
+                                             PlaceholderText="Extensions, e.g. jpg, png (empty = all)" />
+                                    <TextBlock Grid.Row="4" Text="Exclude" VerticalAlignment="Center" />
+                                    <TextBox Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" x:Name="ExcludeExtBox"
+                                             PlaceholderText="Extensions, e.g. tmp; log (empty = none)" />
+
+                                    <StackPanel Grid.Row="5" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="16">
+                                        <CheckBox x:Name="SkipHiddenBox" Content="Skip hidden files" IsChecked="True" />
+                                        <CheckBox x:Name="SkipSystemBox" Content="Skip system files" IsChecked="True" />
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </ContentControl>
+
+                    <!-- Start / progress -->
+                    <Grid Grid.Row="1" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="StartButton" Content="Start scan" Style="{StaticResource AccentButtonStyle}"
+                                MinWidth="120" IsEnabled="False" Click="Start_Click" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" x:Name="ProgressPanel" Visibility="Collapsed" Spacing="2" VerticalAlignment="Center">
+                            <TextBlock x:Name="PhaseText" FontSize="12" />
+                            <ProgressBar x:Name="ScanProgressBar" Minimum="0" Maximum="100" />
+                            <TextBlock x:Name="CurrentPathText" FontSize="12" TextTrimming="CharacterEllipsis"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Grid.Column="2" x:Name="CancelButton" Content="Cancel" Visibility="Collapsed" Click="Cancel_Click" VerticalAlignment="Center" />
+                        <CheckBox Grid.Column="3" x:Name="MuteBox" Content="Mute sound" VerticalAlignment="Center" />
+                    </Grid>
+
+                    <SelectorBar Grid.Row="2" x:Name="ResultsTabs" SelectionChanged="ResultsTabs_SelectionChanged">
+                        <SelectorBarItem x:Name="DuplicatesTab" Text="Duplicates" IsSelected="True" />
+                        <SelectorBarItem x:Name="SkippedTab" Text="Skipped files" />
+                    </SelectorBar>
+
+                    <!-- Duplicates -->
+                    <Border Grid.Row="3" x:Name="DuplicatesPanel" CornerRadius="6" BorderThickness="1"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid Padding="16,8,16,8" ColumnSpacing="12" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="100" />
+                                    <ColumnDefinition Width="150" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Path" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" Text="Size" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="2" Text="Modified date" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="3" x:Name="Sha1Header" Text="SHA-1" FontWeight="SemiBold" Width="310" />
+                            </Grid>
+                            <ListView Grid.Row="1" x:Name="ResultsList" SelectionMode="Extended" IsItemClickEnabled="False">
+                                <ListView.GroupStyle>
+                                    <GroupStyle>
+                                        <GroupStyle.HeaderTemplate>
+                                            <DataTemplate x:DataType="local:GroupViewModel">
+                                                <TextBlock Text="{x:Bind Header, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </DataTemplate>
+                                        </GroupStyle.HeaderTemplate>
+                                    </GroupStyle>
+                                </ListView.GroupStyle>
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        <Setter Property="MinHeight" Value="32" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="local:FileRowViewModel">
+                                        <Grid ColumnSpacing="12" Background="Transparent">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="100" />
+                                                <ColumnDefinition Width="150" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <Grid.ContextFlyout>
+                                                <MenuFlyout>
+                                                    <MenuFlyoutItem Text="Open containing folder" Tag="{x:Bind Path}" Click="OpenFolder_Click">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE838;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                    <MenuFlyoutItem Text="Copy path" Tag="{x:Bind Path}" Click="CopyPath_Click">
+                                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon>
+                                                    </MenuFlyoutItem>
+                                                </MenuFlyout>
+                                            </Grid.ContextFlyout>
+                                            <TextBlock Text="{x:Bind Path}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                       ToolTipService.ToolTip="{x:Bind Path}" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind SizeText}" HorizontalAlignment="Right" VerticalAlignment="Center"
+                                                       ToolTipService.ToolTip="{x:Bind SizeTooltip}" />
+                                            <TextBlock Grid.Column="2" Text="{x:Bind ModifiedText}" VerticalAlignment="Center" />
+                                            <TextBlock Grid.Column="3" Text="{x:Bind Sha1}" Visibility="{x:Bind ShowSha1}" Width="310"
+                                                       FontFamily="Consolas" FontSize="12" VerticalAlignment="Center" IsTextSelectionEnabled="True" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                            <TextBlock Grid.Row="1" x:Name="ResultsEmptyText" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="Choose sources and properties, then start a scan." />
+                        </Grid>
+                    </Border>
+
+                    <!-- Skipped -->
+                    <Border Grid.Row="3" x:Name="SkippedPanel" Visibility="Collapsed" CornerRadius="6" BorderThickness="1"
+                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid Padding="16,8,16,8" ColumnSpacing="12" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="360" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Path" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" Text="Reason" FontWeight="SemiBold" />
+                            </Grid>
+                            <ListView Grid.Row="1" x:Name="SkippedList" SelectionMode="Extended">
+                                <ListView.ItemContainerStyle>
+                                    <Style TargetType="ListViewItem">
+                                        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                        <Setter Property="MinHeight" Value="32" />
+                                    </Style>
+                                </ListView.ItemContainerStyle>
+                                <ListView.ItemTemplate>
+                                    <DataTemplate x:DataType="core:SkippedItem">
+                                        <Grid ColumnSpacing="12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="360" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="{x:Bind Path}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                       ToolTipService.ToolTip="{x:Bind Path}" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Reason}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                                                       ToolTipService.ToolTip="{x:Bind Reason}" />
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListView.ItemTemplate>
+                            </ListView>
+                        </Grid>
+                    </Border>
+
+                    <Grid Grid.Row="4" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="SummaryText" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <Button Grid.Column="1" x:Name="MergeButton" Content="Merge files by group" IsEnabled="False"
+                                Style="{StaticResource AccentButtonStyle}" Click="Merge_Click" />
+                    </Grid>
+                </Grid>
+            </Grid>
+        </ContentControl>
+
+        <!-- ================= Merge modal (overlay) ================= -->
+        <Grid x:Name="MergeOverlay" Visibility="Collapsed" Background="{ThemeResource SmokeFillColorDefaultBrush}">
+            <Border Margin="48" MaxWidth="1200" CornerRadius="8" BorderThickness="1"
+                    BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}"
+                    Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">
+                <local:MergeView x:Name="MergeViewControl" />
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<UserControl
+    x:Class="DupRemover.App.MergeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:local="using:DupRemover.App">
+
+    <Grid Padding="24" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <TextBlock Text="Merge files by group" Style="{StaticResource TitleTextBlockStyle}" />
+        <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   Text="In each group exactly one file is kept; the other copies are deleted (sent to the Recycle Bin when the drive has one)." />
+
+        <Border Grid.Row="2" Padding="16" CornerRadius="6" BorderThickness="1"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Grid ColumnSpacing="12" RowSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="230" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.ColumnSpan="2" Style="{StaticResource BodyStrongTextBlockStyle}"
+                           Text="Apply to all groups — rule &quot;Preferred folder/drive&quot;" />
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="The list is read from top to bottom for each group. The first location that contains exactly one copy keeps it. If the first location with copies holds 2 or more, or no location holds a copy, the group needs a manual pick." />
+                <ListView Grid.Row="2" x:Name="PreferredList" Height="150" SelectionMode="Single"
+                          BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="4"
+                          SelectionChanged="PreferredList_SelectionChanged">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="x:String">
+                            <TextBlock Text="{x:Bind}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock Grid.Row="2" x:Name="PreferredEmptyText" IsHitTestVisible="False"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="Add folders or drives in order of preference." />
+                <StackPanel Grid.Row="2" Grid.Column="1" Spacing="6">
+                    <Button Content="Add folder…" HorizontalAlignment="Stretch" Click="AddFolder_Click" />
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ComboBox x:Name="DriveCombo" HorizontalAlignment="Stretch" PlaceholderText="Drive" />
+                        <Button Grid.Column="1" Content="Add drive" Click="AddDrive_Click" />
+                    </Grid>
+                    <Grid ColumnSpacing="6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Button x:Name="MoveUpButton" HorizontalAlignment="Stretch" Click="MoveUp_Click" ToolTipService.ToolTip="Move up"
+                                AutomationProperties.Name="Move up">
+                            <FontIcon Glyph="&#xE74A;" FontSize="14" />
+                        </Button>
+                        <Button Grid.Column="1" x:Name="MoveDownButton" HorizontalAlignment="Stretch" Click="MoveDown_Click"
+                                ToolTipService.ToolTip="Move down" AutomationProperties.Name="Move down">
+                            <FontIcon Glyph="&#xE74B;" FontSize="14" />
+                        </Button>
+                        <Button Grid.Column="2" x:Name="RemoveButton" HorizontalAlignment="Stretch" Click="Remove_Click"
+                                ToolTipService.ToolTip="Remove" AutomationProperties.Name="Remove">
+                            <FontIcon Glyph="&#xE74D;" FontSize="14" />
+                        </Button>
+                    </Grid>
+                </StackPanel>
+                <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="ApplyRuleButton" Content="Apply to all groups" Click="ApplyRule_Click" />
+                    <TextBlock x:Name="RuleResultText" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <TextBlock Grid.Row="3" Style="{StaticResource BodyStrongTextBlockStyle}"
+                   Text="Per group: pick the file to keep, or keep all / skip the group" />
+
+        <ListView Grid.Row="4" x:Name="GroupsList" SelectionMode="None" BorderThickness="1" CornerRadius="6"
+                  BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+            <ListView.ItemContainerStyle>
+                <Style TargetType="ListViewItem">
+                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                </Style>
+            </ListView.ItemContainerStyle>
+            <ListView.ItemTemplate>
+                <DataTemplate x:DataType="local:MergeGroupViewModel">
+                    <StackPanel Padding="0,10" Spacing="2">
+                        <TextBlock Text="{x:Bind Header}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="12"
+                                   Foreground="{x:Bind local:Ui.StatusBrush(Status), Mode=OneWay}" />
+                        <RadioButtons ItemsSource="{x:Bind Options}" SelectedIndex="{x:Bind SelectedIndex, Mode=TwoWay}" />
+                    </StackPanel>
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+
+        <Grid Grid.Row="5" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="FooterText" VerticalAlignment="Center" TextWrapping="Wrap" />
+            <Button Grid.Column="1" Content="Cancel" MinWidth="100" Click="Cancel_Click" />
+            <Button Grid.Column="2" x:Name="MergeButton" Content="Merge" MinWidth="100" IsEnabled="False"
+                    Style="{StaticResource AccentButtonStyle}" Click="Merge_Click" />
+        </Grid>
+    </Grid>
+</UserControl>

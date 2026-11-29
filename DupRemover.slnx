@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DupRemover.App/DupRemover.App.csproj" />
+    <Project Path="src/DupRemover.Core/DupRemover.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DupRemover.Core.Tests/DupRemover.Core.Tests.csproj" />
+  </Folder>
+</Solution>
