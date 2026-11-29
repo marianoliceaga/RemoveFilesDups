@@ -14,6 +14,7 @@ public sealed partial class MergeView : UserControl
 
     public event EventHandler? CancelRequested;
     public event EventHandler? MergeRequested;
+    public event EventHandler<(string Origin, string Destination)>? MoveFolderRequested;
 
     public IReadOnlyList<MergeGroupViewModel> Groups => _groups;
 
@@ -75,11 +76,52 @@ public sealed partial class MergeView : UserControl
         PreferredList.SelectedIndex = _preferred.Count - 1;
     }
 
-    private async void AddFolder_Click(object sender, RoutedEventArgs e)
+    private async Task<string?> PickFolderAsync()
     {
         var picker = new Microsoft.Windows.Storage.Pickers.FolderPicker(_windowId);
         var result = await picker.PickSingleFolderAsync();
-        if (result != null) AddLocation(result.Path);
+        return result?.Path;
+    }
+
+    private async void AddFolder_Click(object sender, RoutedEventArgs e) => AddLocation(await PickFolderAsync());
+
+    // ---- Move folder into destination
+
+    private async void BrowseOrigin_Click(object sender, RoutedEventArgs e)
+    {
+        if (await PickFolderAsync() is string p) OriginBox.Text = p;
+    }
+
+    private async void BrowseDestination_Click(object sender, RoutedEventArgs e)
+    {
+        if (await PickFolderAsync() is string p) DestinationBox.Text = p;
+    }
+
+    private void MovePaths_TextChanged(object sender, TextChangedEventArgs e) => UpdateMovePreview();
+
+    private void UpdateMovePreview()
+    {
+        string o = OriginBox.Text.Trim(), d = DestinationBox.Text.Trim();
+        if (o.Length == 0 && d.Length == 0)
+        {
+            MovePreviewText.Text = "";
+            MoveFolderButton.IsEnabled = false;
+            return;
+        }
+        var error = FolderMerger.Validate(o, d);
+        MoveFolderButton.IsEnabled = error == null;
+        MovePreviewText.Text = error ?? $@"{PathUtil.Normalize(o).TrimEnd('\\')}\…  →  {PathUtil.Normalize(d).TrimEnd('\\')}\…";
+    }
+
+    private void MoveFolder_Click(object sender, RoutedEventArgs e) =>
+        MoveFolderRequested?.Invoke(this, (OriginBox.Text.Trim(), DestinationBox.Text.Trim()));
+
+    /// <summary>After a folder move: show the updated groups, clear the move fields.</summary>
+    public void Refresh(IEnumerable<GroupViewModel> groups)
+    {
+        Initialize(groups, _preferred, _windowId);
+        OriginBox.Text = "";
+        DestinationBox.Text = "";
     }
 
     private void AddDrive_Click(object sender, RoutedEventArgs e) => AddLocation(DriveCombo.SelectedItem as string);

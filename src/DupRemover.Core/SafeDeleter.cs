@@ -84,13 +84,13 @@ public sealed class SafeDeleter
 {
     private readonly IFileRemover _remover;
     private readonly IRecycleBinPolicy _policy;
-    private readonly FileHasher _hasher;
+    private readonly FileVerifier _verifier;
 
     public SafeDeleter(IFileRemover remover, IRecycleBinPolicy policy, FileHasher? hasher = null)
     {
         _remover = remover;
         _policy = policy;
-        _hasher = hasher ?? DuplicateFinder.ComputeSha1;
+        _verifier = new FileVerifier(hasher);
     }
 
     public DeletionSummary Summarize(IReadOnlyList<GroupPlan> plans, int groupsSkipped)
@@ -134,7 +134,7 @@ public sealed class SafeDeleter
                             continue;
                         }
 
-                        var (fail, keptFailed) = Verify(plan.Keep, del, props, ct);
+                        var (fail, keptFailed) = _verifier.Verify(plan.Keep.Path, del.Path, props, ct);
                         if (fail != null)
                         {
                             if (keptFailed) groupFailure = fail;
@@ -192,55 +192,6 @@ public sealed class SafeDeleter
     {
         r.Skipped.Add(new SkippedItem(path, reason));
         log.WriteLine($"SKIPPED                 {path}  —  {reason}");
-    }
-
-    /// <summary>Re-checks both files right before deleting. Returns (failure reason, whether the kept file is the problem).</summary>
-    internal (string? Failure, bool KeptFailed) Verify(FileRecord keep, FileRecord del, MatchProperties props, CancellationToken ct)
-    {
-        if (!File.Exists(keep.Path)) return ("Kept file no longer exists: " + keep.Path, true);
-        if (!File.Exists(del.Path)) return ("File no longer exists", false);
-
-        FileIdentity idK, idD;
-        try { idK = FileProbe.GetIdentity(keep.Path); }
-        catch (Exception e) { return ("Kept file can't be checked: " + e.Message, true); }
-        try { idD = FileProbe.GetIdentity(del.Path); }
-        catch (Exception e) { return ("File can't be checked: " + e.Message, false); }
-
-        if (idK.VolumeSerial == idD.VolumeSerial && idK.FileIndex == idD.FileIndex)
-            return ("Both paths now point to the same physical file", false);
-        if (idD.LinkCount > 1) return ($"File now has {idD.LinkCount} hard links", false);
-        if (idK.LinkCount > 1) return ($"Kept file now has {idK.LinkCount} hard links", true);
-        if ((File.GetAttributes(del.Path) & FileAttributes.ReparsePoint) != 0 &&
-            FileProbe.GetReparseKind(del.Path) is ReparseKind.SymbolicLink or ReparseKind.JunctionOrMountPoint)
-            return ("File is now a symbolic link", false);
-
-        var nameK = System.IO.Path.GetFileName(keep.Path);
-        var nameD = System.IO.Path.GetFileName(del.Path);
-        if (props.HasFlag(MatchProperties.Name) &&
-            !System.IO.Path.GetFileNameWithoutExtension(nameK).Equals(System.IO.Path.GetFileNameWithoutExtension(nameD), StringComparison.OrdinalIgnoreCase))
-            return ("File names no longer match", false);
-        if (props.HasFlag(MatchProperties.Extension) &&
-            !System.IO.Path.GetExtension(nameK).Equals(System.IO.Path.GetExtension(nameD), StringComparison.OrdinalIgnoreCase))
-            return ("File extensions no longer match", false);
-
-        if (props.HasFlag(MatchProperties.Size) || props.HasFlag(MatchProperties.Content))
-        {
-            long sK = new FileInfo(keep.Path).Length, sD = new FileInfo(del.Path).Length;
-            if (sK != sD) return ($"Sizes no longer match ({sK:N0} vs {sD:N0} bytes)", false);
-        }
-
-        if (props.HasFlag(MatchProperties.Content))
-        {
-            string hK, hD;
-            try { hK = _hasher(keep.Path, _ => { }, ct); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception e) { return ("Kept file: " + FileProbe.DescribeReadError(e), true); }
-            try { hD = _hasher(del.Path, _ => { }, ct); }
-            catch (OperationCanceledException) { throw; }
-            catch (Exception e) { return (FileProbe.DescribeReadError(e), false); }
-            if (!hK.Equals(hD, StringComparison.OrdinalIgnoreCase)) return ("SHA-1 no longer matches", false);
-        }
-        return (null, false);
     }
 
     public static string NewLogPath(string? folder = null) =>

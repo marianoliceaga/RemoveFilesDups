@@ -54,6 +54,22 @@ public sealed class GroupViewModel : ObservableCollection<FileRowViewModel>
         RefreshHeader();
     }
 
+    /// <summary>Rewrites moved paths and drops deleted files.</summary>
+    public void ApplyMoves(IReadOnlyDictionary<string, string> moved, ISet<string> deleted)
+    {
+        bool sha = Props.HasFlag(MatchProperties.Content);
+        var updated = Group.Files
+            .Where(f => !deleted.Contains(f.Path))
+            .Select(f => moved.TryGetValue(f.Path, out var to) ? f.WithPath(to) : f)
+            .OrderBy(f => f.Path, PathUtil.Comparer)
+            .ToList();
+        Group.Files.Clear();
+        Group.Files.AddRange(updated);
+        ClearItems();
+        foreach (var f in updated) Add(new FileRowViewModel(f, sha));
+        RefreshHeader();
+    }
+
     public void RefreshHeader() => Header = Group.Files.Count > 0 ? GroupHeader.Build(Group, Props) : "";
 }
 

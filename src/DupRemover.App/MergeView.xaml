@@ -11,6 +11,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -87,10 +88,45 @@
             </Grid>
         </Border>
 
-        <TextBlock Grid.Row="3" Style="{StaticResource BodyStrongTextBlockStyle}"
+        <Border Grid.Row="3" Padding="16" CornerRadius="6" BorderThickness="1"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <Grid ColumnSpacing="8" RowSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <TextBlock Grid.ColumnSpan="3" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Move folder into destination" />
+                <TextBlock Grid.Row="1" Grid.ColumnSpan="3" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="Every file in the origin folder moves to the same relative path under the destination, and the origin folder is removed once it's empty. If a duplicate is already at the destination, it is kept and the origin copy goes to the Recycle Bin; a different file with the same name is left in the origin." />
+                <TextBlock Grid.Row="2" Text="Origin" VerticalAlignment="Center" />
+                <TextBox Grid.Row="2" Grid.Column="1" x:Name="OriginBox" PlaceholderText="Folder whose contents will be moved"
+                         TextChanged="MovePaths_TextChanged" />
+                <Button Grid.Row="2" Grid.Column="2" Content="Browse…" Click="BrowseOrigin_Click" />
+                <TextBlock Grid.Row="3" Text="Destination" VerticalAlignment="Center" />
+                <TextBox Grid.Row="3" Grid.Column="1" x:Name="DestinationBox" PlaceholderText="Folder that receives the contents"
+                         TextChanged="MovePaths_TextChanged" />
+                <Button Grid.Row="3" Grid.Column="2" Content="Browse…" Click="BrowseDestination_Click" />
+                <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="12">
+                    <Button x:Name="MoveFolderButton" Content="Move folder…" IsEnabled="False" Click="MoveFolder_Click" />
+                    <TextBlock x:Name="MovePreviewText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <TextBlock Grid.Row="4" Style="{StaticResource BodyStrongTextBlockStyle}"
                    Text="Per group: pick the file to keep, or keep all / skip the group" />
 
-        <ListView Grid.Row="4" x:Name="GroupsList" SelectionMode="None" BorderThickness="1" CornerRadius="6"
+        <ListView Grid.Row="5" x:Name="GroupsList" SelectionMode="None" BorderThickness="1" CornerRadius="6"
                   BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
             <ListView.ItemContainerStyle>
                 <Style TargetType="ListViewItem">
@@ -109,7 +145,7 @@
             </ListView.ItemTemplate>
         </ListView>
 
-        <Grid Grid.Row="5" ColumnSpacing="8">
+        <Grid Grid.Row="6" ColumnSpacing="8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />

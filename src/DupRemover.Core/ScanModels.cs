@@ -68,6 +68,9 @@ public sealed class FileRecord
     public int SourceIndex { get; }
     /// <summary>Lower-case hex; only set when File content was compared.</summary>
     public string? Sha1 { get; set; }
+
+    /// <summary>The same file after it was moved.</summary>
+    public FileRecord WithPath(string newPath) => new(newPath, Size, LastWriteUtc, SourceIndex) { Sha1 = Sha1 };
 }
 
 public sealed record SkippedItem(string Path, string Reason);

@@ -40,6 +40,7 @@ public sealed partial class MainWindow : Window
 
         MergeViewControl.CancelRequested += (_, _) => CloseMerge();
         MergeViewControl.MergeRequested += async (_, _) => await RunMergeAsync();
+        MergeViewControl.MoveFolderRequested += async (_, a) => await RunFolderMoveAsync(a.Origin, a.Destination);
 
         _progressTimer.Tick += (_, _) => UpdateProgress();
         _driveTimer.Tick += async (_, _) => await PollDrivesAsync();
@@ -432,42 +433,187 @@ public sealed partial class MainWindow : Window
 
     private async Task<DeletionReport?> RunDeletionWithProgressAsync(SafeDeleter deleter, List<GroupPlan> plans, ISet<string> approvedPermanent)
     {
-        var cts = new CancellationTokenSource();
+        var logPath = SafeDeleter.NewLogPath();
+        var props = _resultProps;
+        return await RunWithProgressAsync("Deleting files…",
+            (progress, ct) => deleter.Run(plans, props, approvedPermanent, logPath, progress, ct),
+            "The merge stopped because of an error", logPath);
+    }
+
+    /// <summary>
+    /// Runs work on an STA thread (the shell's Recycle Bin API needs one) behind a modal progress dialog with Cancel.
+    /// Returns default when the work threw (the error is shown); cancellation is the work's own business.
+    /// </summary>
+    private async Task<T?> RunWithProgressAsync<T>(string title, Func<DeletionProgress, CancellationToken, T> work,
+        string errorTitle, string? logPath) where T : class
+    {
+        using var cts = new CancellationTokenSource();
         var progress = new DeletionProgress();
         var bar = new ProgressBar { Minimum = 0, Maximum = 100, IsIndeterminate = true };
         var pathText = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12 };
         var countText = new TextBlock();
-        var dlg = NewDialog("Deleting files…", new StackPanel { Spacing = 8, Width = 480, Children = { countText, bar, pathText } });
+        var dlg = NewDialog(title, new StackPanel { Spacing = 8, Width = 480, Children = { countText, bar, pathText } });
         dlg.CloseButtonText = "Cancel";
         dlg.CloseButtonClick += (_, _) => cts.Cancel();
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         timer.Tick += (_, _) =>
         {
-            if (progress.Total > 0) { bar.IsIndeterminate = false; bar.Value = 100.0 * progress.Done / progress.Total; }
-            countText.Text = $"{progress.Done:N0} of {progress.Total:N0}";
+            if (progress.Total > 0)
+            {
+                bar.IsIndeterminate = false;
+                bar.Value = 100.0 * progress.Done / progress.Total;
+                countText.Text = $"{progress.Done:N0} of {progress.Total:N0}";
+            }
+            else countText.Text = progress.Done > 0 ? $"{progress.Done:N0} files" : "";
             pathText.Text = progress.CurrentPath;
         };
         timer.Start();
 
-        var logPath = SafeDeleter.NewLogPath();
-        var props = _resultProps;
-        var work = RunOnStaThread(() => deleter.Run(plans, props, approvedPermanent, logPath, progress, cts.Token));
+        var task = RunOnStaThread(() => work(progress, cts.Token));
         var shown = dlg.ShowAsync();
-        DeletionReport? report = null;
-        try { report = await work; }
-        catch (Exception ex)
-        {
-            timer.Stop();
-            dlg.Hide();
-            await shown;
-            await ShowMessageAsync("The merge stopped because of an error", ex.Message + $"\n\nLog: {logPath}");
-            return null;
-        }
+        T? result = null;
+        Exception? error = null;
+        try { result = await task; }
+        catch (Exception ex) { error = ex; }
         timer.Stop();
         dlg.Hide();
         await shown;
-        return report;
+        if (error != null && !IsCancellation(error))
+            await ShowMessageAsync(errorTitle, error.Message + (logPath != null ? $"\n\nLog: {logPath}" : ""));
+        return result;
+    }
+
+    // ---------------------------------------------------------------- move folder into destination
+
+    private async Task RunFolderMoveAsync(string origin, string destination)
+    {
+        var writeError = AppFolder.CheckWritable();
+        if (writeError != null)
+        {
+            await ShowMessageAsync("Move blocked: the app's folder isn't writable",
+                $"Before moving anything, the app writes a log to its own folder:\n\n{AppFolder.Path}\n\n" +
+                $"That folder can't be written to ({writeError}). Move the app to a folder you can write to, or give your account write access to it, then try again.");
+            return;
+        }
+        var invalid = FolderMerger.Validate(origin, destination);
+        if (invalid != null) { await ShowMessageAsync("Can't move the folder", invalid); return; }
+
+        var merger = new FolderMerger(new ShellFileRemover(WinRT.Interop.WindowNative.GetWindowHandle(this)), new RecycleBinInfo());
+        var props = _resultProps;
+
+        // Look at every file first: move, duplicate already there, or conflict.
+        var plan = await RunWithProgressAsync("Checking the origin folder…",
+            (progress, ct) => merger.Analyze(origin, destination, props, progress, ct),
+            "Couldn't check the origin folder", null);
+        if (plan == null) return;   // cancelled or failed
+
+        int moves = plan.Count(MoveAction.Move), dups = plan.Count(MoveAction.DeleteDuplicate);
+        if (moves == 0 && dups == 0)
+        {
+            await ShowMessageAsync("Nothing to move",
+                plan.Items.Count == 0 ? "The origin folder has no files." : "None of the origin's files can be moved; see the skipped items in the log after a move.");
+            return;
+        }
+
+        if (!await ConfirmFolderMoveAsync(plan, props)) return;
+
+        var approvedPermanent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (plan.Permanent.Count > 0)
+        {
+            var choice = await ConfirmPermanentAsync(plan.Permanent);
+            if (choice == ContentDialogResult.None) return;
+            if (choice == ContentDialogResult.Primary)
+                foreach (var p in plan.Permanent) approvedPermanent.Add(p.Path);
+        }
+
+        var logPath = SafeDeleter.NewLogPath();
+        var report = await RunWithProgressAsync("Moving files…",
+            (progress, ct) => merger.Execute(plan, props, approvedPermanent, logPath, progress, ct),
+            "The move stopped because of an error", logPath);
+        if (report == null) return;
+
+        // Update results in place: rewrite moved paths, drop deleted copies, drop groups left with one file.
+        var moved = report.Moved.ToDictionary(m => m.Source, m => m.Target, StringComparer.OrdinalIgnoreCase);
+        var deleted = new HashSet<string>(report.DeletedDuplicates.Select(d => d.Path), StringComparer.OrdinalIgnoreCase);
+        foreach (var g in _groups.ToList())
+        {
+            g.ApplyMoves(moved, deleted);
+            if (g.Count < 2) _groups.Remove(g);
+        }
+        RefreshResultCounts();
+        if (_groups.Count > 0) MergeViewControl.Refresh(_groups);
+        else CloseMerge();
+
+        int conflicts = report.Skipped.Count;
+        var text = $"Moved: {report.Moved.Count:N0} file(s)\n" +
+                   $"Duplicates already at the destination, origin copy deleted: {report.DeletedDuplicates.Count:N0}\n" +
+                   $"Left in the origin (conflicts and skips): {conflicts:N0}\n" +
+                   $"Failed: {report.Failed.Count:N0}\n" +
+                   $"Empty folders removed: {report.RemovedFolders.Count:N0}\n\n" +
+                   (report.OriginRemoved ? $"The origin folder was removed:\n{plan.Origin}" : $"The origin folder was kept because it isn't empty:\n{plan.Origin}") +
+                   $"\n\nLog: {report.LogPath}";
+        if (report.Cancelled) text = "The move was cancelled. Files already moved stay moved.\n\n" + text;
+        var done = NewDialog(report.Cancelled ? "Move cancelled" : "Move finished", text);
+        done.PrimaryButtonText = "Open log";
+        done.CloseButtonText = "OK";
+        done.DefaultButton = ContentDialogButton.Close;
+        if (await done.ShowAsync() == ContentDialogResult.Primary)
+        {
+            try { Process.Start(new ProcessStartInfo(report.LogPath) { UseShellExecute = true }); } catch { }
+        }
+    }
+
+    private async Task<bool> ConfirmFolderMoveAsync(FolderMovePlan plan, MatchProperties props)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        panel.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = $"From:  {plan.Origin}\nInto:  {plan.Destination}" });
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"Files to move: {plan.Count(MoveAction.Move):N0}  ({SizeFormat.Format(plan.Bytes(MoveAction.Move))})\n" +
+                   $"Already at the destination as duplicates, origin copy deleted: {plan.Count(MoveAction.DeleteDuplicate):N0}  ({SizeFormat.Format(plan.Bytes(MoveAction.DeleteDuplicate))})\n" +
+                   $"Conflicts, left in the origin: {plan.Count(MoveAction.Conflict):N0}\n" +
+                   $"Other items left in place: {plan.Count(MoveAction.Skip):N0}",
+        });
+        if (!props.HasFlag(MatchProperties.Content) && plan.Count(MoveAction.DeleteDuplicate) > 0)
+        {
+            panel.Children.Add(new InfoBar
+            {
+                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning,
+                Title = "Content isn't compared",
+                Message = $"Duplicates are judged only by the scan's properties ({props}). A file at the destination that matches on those counts as a duplicate even if its content differs.",
+            });
+        }
+        var notMoved = plan.Items.Where(i => i.Action is MoveAction.Conflict or MoveAction.Skip).ToList();
+        if (notMoved.Count > 0)
+        {
+            panel.Children.Add(new TextBlock { Text = "Left in the origin:", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            panel.Children.Add(new ListView
+            {
+                MaxHeight = 160, SelectionMode = ListViewSelectionMode.None,
+                ItemsSource = notMoved.Select(i => $"{i.Source}  —  {i.Reason}").ToList(),
+            });
+        }
+        if (plan.Permanent.Count > 0)
+        {
+            panel.Children.Add(new InfoBar
+            {
+                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning,
+                Title = $"{plan.Permanent.Count:N0} duplicate(s) can't go to the Recycle Bin",
+                Message = "They would be deleted permanently. You'll be asked to confirm that separately.",
+            });
+        }
+        panel.Children.Add(new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Text = "Every file is re-checked right before it is moved or deleted. Moves to another drive copy the file, verify the copy's SHA-1, then remove the original. Empty origin folders are removed at the end.",
+        });
+        var dlg = NewDialog("Move folder into destination?", new ScrollViewer { Content = panel, MaxHeight = 520 });
+        dlg.PrimaryButtonText = "Move";
+        dlg.CloseButtonText = "Cancel";
+        dlg.DefaultButton = ContentDialogButton.Close;
+        return await dlg.ShowAsync() == ContentDialogResult.Primary;
     }
 
     /// <summary>The shell's Recycle Bin API expects a single-threaded apartment.</summary>
