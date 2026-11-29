@@ -73,75 +73,116 @@ public sealed class GroupViewModel : ObservableCollection<FileRowViewModel>
     public void RefreshHeader() => Header = Group.Files.Count > 0 ? GroupHeader.Build(Group, Props) : "";
 }
 
-public enum MergeStatus { NeedsPick, Flagged, Keep, Skip }
+public enum BaseStatus { NoBase, InBase, NotInBase, Skipped }
 
-public sealed class MergeGroupViewModel : INotifyPropertyChanged
+/// <summary>One results group as shown on the "Merge into BASE" screen.</summary>
+public sealed class BaseGroupViewModel : INotifyPropertyChanged
 {
-    private int _selected = -1;
-    private string? _flagReason;
-    private bool _setByRule;
+    private bool _skip;
+    private string? _base;
 
-    public MergeGroupViewModel(GroupViewModel source)
+    public BaseGroupViewModel(GroupViewModel source)
     {
         Source = source;
         Header = source.Header;
-        Options = [.. source.Group.Files.Select(f => f.Path), "Keep all / skip group"];
     }
 
     public GroupViewModel Source { get; }
     public string Header { get; }
-    public List<string> Options { get; }
-    public int SkipIndex => Options.Count - 1;
-
-    /// <summary>True when the user picked this group's option by hand (not via the rule).</summary>
-    public bool IsManual { get; private set; }
-    public bool IsResolved => _selected >= 0;
-    public bool IsSkipped => _selected == SkipIndex;
+    public IEnumerable<string> Paths => Source.Group.Files.Select(f => f.Path);
 
     public event EventHandler? Changed;
 
-    /// <summary>Bound TwoWay to RadioButtons. Negative values (container recycling) are ignored.</summary>
-    public int SelectedIndex
+    /// <summary>"Skip this group": its files outside BASE stay where they are (so their folders are kept).</summary>
+    public bool Skip
     {
-        get => _selected;
+        get => _skip;
         set
         {
-            if (value < 0 || value == _selected) return;
-            _selected = value;
-            IsManual = true;
-            _setByRule = false;
-            _flagReason = null;
-            NotifyAll();
+            if (_skip == value) return;
+            _skip = value;
+            Notify();
+            Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    public void ApplyRule(RuleOutcome outcome)
+    public void SetBase(string? basePath)
     {
-        IsManual = false;
-        if (outcome.KeepIndex is int i) { _selected = i; _setByRule = true; _flagReason = null; }
-        else { _selected = -1; _setByRule = false; _flagReason = outcome.FlagReason; }
-        NotifyAll();
+        _base = basePath;
+        Notify();
     }
 
-    public MergeStatus Status =>
-        _selected < 0 ? (_flagReason != null ? MergeStatus.Flagged : MergeStatus.NeedsPick)
-        : _selected == SkipIndex ? MergeStatus.Skip : MergeStatus.Keep;
+    private int InBaseCount => _base == null ? 0 : Paths.Count(p => PathUtil.IsSameOrUnder(p, _base));
 
-    public string StatusText => Status switch
-    {
-        MergeStatus.Flagged => "Needs manual pick — " + _flagReason,
-        MergeStatus.NeedsPick => "Pick the file to keep, or skip the group",
-        MergeStatus.Skip => "Keep all — nothing in this group will be deleted",
-        _ => $"Keeping 1 file, deleting {Options.Count - 2}" + (_setByRule ? "  (set by rule)" : "  (picked manually)"),
-    };
+    public BaseStatus Status => _skip ? BaseStatus.Skipped : _base == null ? BaseStatus.NoBase
+        : InBaseCount > 0 ? BaseStatus.InBase : BaseStatus.NotInBase;
 
-    private void NotifyAll()
+    public string StatusText
     {
-        OnPropertyChanged(nameof(SelectedIndex));
+        get
+        {
+            int total = Source.Group.Files.Count, inBase = InBaseCount;
+            return Status switch
+            {
+                BaseStatus.Skipped => "Skipped — nothing in this group is touched",
+                BaseStatus.NoBase => "Choose a BASE folder",
+                BaseStatus.InBase => $"{inBase} cop{(inBase == 1 ? "y" : "ies")} in BASE; the {total - inBase} outside BASE are deleted if they're in a merged folder",
+                _ => "No copy in BASE yet; if a copy is in a merged folder, one is moved into BASE and the rest are deleted",
+            };
+        }
+    }
+
+    /// <summary>Paths with a marker for the ones inside BASE.</summary>
+    public List<string> PathLines => Paths.Select(p => (_base != null && PathUtil.IsSameOrUnder(p, _base) ? "BASE   " : "            ") + p).ToList();
+
+    private void Notify()
+    {
+        OnPropertyChanged(nameof(Skip));
         OnPropertyChanged(nameof(Status));
         OnPropertyChanged(nameof(StatusText));
-        Changed?.Invoke(this, EventArgs.Empty);
+        OnPropertyChanged(nameof(PathLines));
     }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+    private void OnPropertyChanged([CallerMemberName] string? n = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));
+}
+
+/// <summary>A folder to merge into BASE and then delete.</summary>
+public sealed class OtherFolderViewModel : INotifyPropertyChanged
+{
+    private string _path;
+    private bool _include = true;
+    private string? _error;
+
+    public OtherFolderViewModel(string path, bool isManual)
+    {
+        _path = path;
+        IsManual = isManual;
+    }
+
+    public bool IsManual { get; }
+    public event EventHandler? Changed;
+
+    public string Path
+    {
+        get => _path;
+        set { if (_path != value) { _path = value; OnPropertyChanged(); Changed?.Invoke(this, EventArgs.Empty); } }
+    }
+
+    public bool Include
+    {
+        get => _include;
+        set { if (_include != value) { _include = value; OnPropertyChanged(); Changed?.Invoke(this, EventArgs.Empty); } }
+    }
+
+    public string? Error
+    {
+        get => _error;
+        set { if (_error != value) { _error = value; OnPropertyChanged(); OnPropertyChanged(nameof(ErrorVisibility)); } }
+    }
+
+    public Visibility ErrorVisibility => _error == null ? Visibility.Collapsed : Visibility.Visible;
+    public bool IsUsable => _include && _error == null;
 
     public event PropertyChangedEventHandler? PropertyChanged;
     private void OnPropertyChanged([CallerMemberName] string? n = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(n));

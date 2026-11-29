@@ -18,113 +18,96 @@
 
         <TextBlock Text="Merge files by group" Style="{StaticResource TitleTextBlockStyle}" />
         <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   Text="In each group exactly one file is kept; the other copies are deleted (sent to the Recycle Bin when the drive has one)." />
+                   Text="BASE is the single source of truth: its files and folders are always kept. Every file in the other folders is either already in BASE (same SHA-1, anywhere in BASE) and deleted, or moved into BASE at the same relative path. Each other folder is deleted once it's empty." />
 
+        <!-- BASE -->
         <Border Grid.Row="2" Padding="16" CornerRadius="6" BorderThickness="1"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <Grid ColumnSpacing="12" RowSpacing="8">
+            <Grid ColumnSpacing="8" RowSpacing="6">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="230" />
+                    <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.ColumnSpan="2" Style="{StaticResource BodyStrongTextBlockStyle}"
-                           Text="Apply to all groups — rule &quot;Preferred folder/drive&quot;" />
-                <TextBlock Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Text="The list is read from top to bottom for each group. The first location that contains exactly one copy keeps it. If the first location with copies holds 2 or more, or no location holds a copy, the group needs a manual pick." />
-                <ListView Grid.Row="2" x:Name="PreferredList" Height="150" SelectionMode="Single"
-                          BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="4"
-                          SelectionChanged="PreferredList_SelectionChanged">
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="x:String">
-                            <TextBlock Text="{x:Bind}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
-                <TextBlock Grid.Row="2" x:Name="PreferredEmptyText" IsHitTestVisible="False"
-                           HorizontalAlignment="Center" VerticalAlignment="Center"
-                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Text="Add folders or drives in order of preference." />
-                <StackPanel Grid.Row="2" Grid.Column="1" Spacing="6">
-                    <Button Content="Add folder…" HorizontalAlignment="Stretch" Click="AddFolder_Click" />
-                    <Grid ColumnSpacing="6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-                        <ComboBox x:Name="DriveCombo" HorizontalAlignment="Stretch" PlaceholderText="Drive" />
-                        <Button Grid.Column="1" Content="Add drive" Click="AddDrive_Click" />
-                    </Grid>
-                    <Grid ColumnSpacing="6">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Button x:Name="MoveUpButton" HorizontalAlignment="Stretch" Click="MoveUp_Click" ToolTipService.ToolTip="Move up"
-                                AutomationProperties.Name="Move up">
-                            <FontIcon Glyph="&#xE74A;" FontSize="14" />
-                        </Button>
-                        <Button Grid.Column="1" x:Name="MoveDownButton" HorizontalAlignment="Stretch" Click="MoveDown_Click"
-                                ToolTipService.ToolTip="Move down" AutomationProperties.Name="Move down">
-                            <FontIcon Glyph="&#xE74B;" FontSize="14" />
-                        </Button>
-                        <Button Grid.Column="2" x:Name="RemoveButton" HorizontalAlignment="Stretch" Click="Remove_Click"
-                                ToolTipService.ToolTip="Remove" AutomationProperties.Name="Remove">
-                            <FontIcon Glyph="&#xE74D;" FontSize="14" />
-                        </Button>
-                    </Grid>
-                </StackPanel>
-                <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="12">
-                    <Button x:Name="ApplyRuleButton" Content="Apply to all groups" Click="ApplyRule_Click" />
-                    <TextBlock x:Name="RuleResultText" VerticalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
+                <TextBlock Text="BASE location" Style="{StaticResource BodyStrongTextBlockStyle}" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" x:Name="BaseBox" PlaceholderText="The folder to keep (source of truth)" TextChanged="BaseBox_TextChanged" />
+                <Button Grid.Column="2" Content="Browse…" Click="BrowseBase_Click" />
+                <TextBlock Grid.Row="1" Grid.Column="1" x:Name="BaseErrorText" FontSize="12"
+                           Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
             </Grid>
         </Border>
 
+        <!-- Other folders -->
         <Border Grid.Row="3" Padding="16" CornerRadius="6" BorderThickness="1"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <Grid ColumnSpacing="8" RowSpacing="8">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
+            <Grid RowSpacing="8">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.ColumnSpan="3" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Move folder into destination" />
-                <TextBlock Grid.Row="1" Grid.ColumnSpan="3" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                           Text="Every file in the origin folder moves to the same relative path under the destination, and the origin folder is removed once it's empty. If a duplicate is already at the destination, it is kept and the origin copy goes to the Recycle Bin; a different file with the same name is left in the origin." />
-                <TextBlock Grid.Row="2" Text="Origin" VerticalAlignment="Center" />
-                <TextBox Grid.Row="2" Grid.Column="1" x:Name="OriginBox" PlaceholderText="Folder whose contents will be moved"
-                         TextChanged="MovePaths_TextChanged" />
-                <Button Grid.Row="2" Grid.Column="2" Content="Browse…" Click="BrowseOrigin_Click" />
-                <TextBlock Grid.Row="3" Text="Destination" VerticalAlignment="Center" />
-                <TextBox Grid.Row="3" Grid.Column="1" x:Name="DestinationBox" PlaceholderText="Folder that receives the contents"
-                         TextChanged="MovePaths_TextChanged" />
-                <Button Grid.Row="3" Grid.Column="2" Content="Browse…" Click="BrowseDestination_Click" />
-                <StackPanel Grid.Row="4" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="12">
-                    <Button x:Name="MoveFolderButton" Content="Move folder…" IsEnabled="False" Click="MoveFolder_Click" />
-                    <TextBlock x:Name="MovePreviewText" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                </StackPanel>
+                <Grid ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="Other folders to merge into BASE and delete" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                        <TextBlock TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="Suggested: folders holding a duplicate of a BASE file. Untick to leave a folder alone; use ↑ to widen it to its parent folder." />
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="Add folder…" Click="AddFolder_Click" VerticalAlignment="Top" />
+                </Grid>
+                <ListView Grid.Row="1" x:Name="FoldersList" MaxHeight="180" SelectionMode="None"
+                          BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" CornerRadius="4">
+                    <ListView.ItemContainerStyle>
+                        <Style TargetType="ListViewItem">
+                            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            <Setter Property="MinHeight" Value="36" />
+                        </Style>
+                    </ListView.ItemContainerStyle>
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="local:OtherFolderViewModel">
+                            <Grid ColumnSpacing="6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <CheckBox IsChecked="{x:Bind Include, Mode=TwoWay}" MinWidth="0" Padding="0" VerticalAlignment="Center"
+                                          AutomationProperties.Name="{x:Bind Path, Mode=OneWay}" />
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind Path, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                                               ToolTipService.ToolTip="{x:Bind Path, Mode=OneWay}" />
+                                    <TextBlock Text="{x:Bind Error, Mode=OneWay}" Visibility="{x:Bind ErrorVisibility, Mode=OneWay}" FontSize="12"
+                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                </StackPanel>
+                                <Button Grid.Column="2" Tag="{x:Bind}" Click="UpLevel_Click" ToolTipService.ToolTip="Use the parent folder"
+                                        AutomationProperties.Name="Use the parent folder">
+                                    <FontIcon Glyph="&#xE74A;" FontSize="12" />
+                                </Button>
+                                <Button Grid.Column="3" Tag="{x:Bind}" Click="RemoveFolder_Click" ToolTipService.ToolTip="Remove from the list"
+                                        AutomationProperties.Name="Remove from the list">
+                                    <FontIcon Glyph="&#xE711;" FontSize="12" />
+                                </Button>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+                <TextBlock Grid.Row="1" x:Name="FoldersEmptyText" IsHitTestVisible="False" HorizontalAlignment="Center" VerticalAlignment="Center"
+                           Margin="0,12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Text="Choose BASE to see the suggested folders, or add folders by hand." />
             </Grid>
         </Border>
 
-        <TextBlock Grid.Row="4" Style="{StaticResource BodyStrongTextBlockStyle}"
-                   Text="Per group: pick the file to keep, or keep all / skip the group" />
+        <TextBlock Grid.Row="4" Style="{StaticResource BodyStrongTextBlockStyle}" Text="Duplicate groups" />
 
         <ListView Grid.Row="5" x:Name="GroupsList" SelectionMode="None" BorderThickness="1" CornerRadius="6"
                   BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
@@ -134,13 +117,26 @@
                 </Style>
             </ListView.ItemContainerStyle>
             <ListView.ItemTemplate>
-                <DataTemplate x:DataType="local:MergeGroupViewModel">
-                    <StackPanel Padding="0,10" Spacing="2">
-                        <TextBlock Text="{x:Bind Header}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="12"
-                                   Foreground="{x:Bind local:Ui.StatusBrush(Status), Mode=OneWay}" />
-                        <RadioButtons ItemsSource="{x:Bind Options}" SelectedIndex="{x:Bind SelectedIndex, Mode=TwoWay}" />
-                    </StackPanel>
+                <DataTemplate x:DataType="local:BaseGroupViewModel">
+                    <Grid Padding="0,8" ColumnSpacing="12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="{x:Bind Header}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{x:Bind StatusText, Mode=OneWay}" FontSize="12" TextWrapping="Wrap"
+                                       Foreground="{x:Bind local:Ui.StatusBrush(Status), Mode=OneWay}" />
+                            <ItemsControl ItemsSource="{x:Bind PathLines, Mode=OneWay}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate x:DataType="x:String">
+                                        <TextBlock Text="{x:Bind}" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </StackPanel>
+                        <CheckBox Grid.Column="1" Content="Skip this group" IsChecked="{x:Bind Skip, Mode=TwoWay}" VerticalAlignment="Top" />
+                    </Grid>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
@@ -153,7 +149,7 @@
             </Grid.ColumnDefinitions>
             <TextBlock x:Name="FooterText" VerticalAlignment="Center" TextWrapping="Wrap" />
             <Button Grid.Column="1" Content="Cancel" MinWidth="100" Click="Cancel_Click" />
-            <Button Grid.Column="2" x:Name="MergeButton" Content="Merge" MinWidth="100" IsEnabled="False"
+            <Button Grid.Column="2" x:Name="MergeButton" Content="Merge into BASE…" MinWidth="140" IsEnabled="False"
                     Style="{StaticResource AccentButtonStyle}" Click="Merge_Click" />
         </Grid>
     </Grid>

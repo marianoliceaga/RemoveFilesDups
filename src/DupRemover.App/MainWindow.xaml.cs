@@ -13,7 +13,6 @@ public sealed partial class MainWindow : Window
 {
     private readonly FolderTree _tree = new();
     private ObservableCollection<GroupViewModel> _groups = [];
-    private readonly ObservableCollection<string> _preferred = [];
     private MatchProperties _resultProps;
     private IReadOnlyList<SkippedItem> _skipped = [];
 
@@ -39,8 +38,7 @@ public sealed partial class MainWindow : Window
         _tree.SelectionChanged += (_, _) => RefreshSources();
 
         MergeViewControl.CancelRequested += (_, _) => CloseMerge();
-        MergeViewControl.MergeRequested += async (_, _) => await RunMergeAsync();
-        MergeViewControl.MoveFolderRequested += async (_, a) => await RunFolderMoveAsync(a.Origin, a.Destination);
+        MergeViewControl.MergeRequested += async (_, r) => await RunBaseMergeAsync(r);
 
         _progressTimer.Tick += (_, _) => UpdateProgress();
         _driveTimer.Tick += async (_, _) => await PollDrivesAsync();
@@ -289,12 +287,12 @@ public sealed partial class MainWindow : Window
         Clipboard.SetContent(dp);
     }
 
-    // ---------------------------------------------------------------- merge
+    // ---------------------------------------------------------------- merge into BASE
 
     private void Merge_Click(object sender, RoutedEventArgs e)
     {
         if (_groups.Count == 0) return;
-        MergeViewControl.Initialize(_groups, _preferred, AppWindow.Id);
+        MergeViewControl.Initialize(_groups, AppWindow.Id);
         MergeOverlay.Visibility = Visibility.Visible;
         MainHost.IsEnabled = false;
     }
@@ -305,68 +303,73 @@ public sealed partial class MainWindow : Window
         MainHost.IsEnabled = true;
     }
 
-    private async Task RunMergeAsync()
+    private async Task RunBaseMergeAsync(BaseMergeRequest request)
     {
-        // Step 1: the log must be writable.
+        // The log must be writable before anything is touched.
         var writeError = AppFolder.CheckWritable();
         if (writeError != null)
         {
             await ShowMessageAsync("Merge blocked: the app's folder isn't writable",
-                $"Before deleting anything, the app writes a log of every deleted and skipped file to its own folder:\n\n{AppFolder.Path}\n\n" +
+                $"Before changing anything, the app writes a log of every moved, deleted and skipped file to its own folder:\n\n{AppFolder.Path}\n\n" +
                 $"That folder can't be written to ({writeError}). Move the app to a folder you can write to, or give your account write access to it, then try again.");
             return;
         }
 
-        var plans = new List<GroupPlan>();
-        int skippedGroups = 0;
-        foreach (var g in MergeViewControl.Groups)
-        {
-            if (g.IsSkipped) { skippedGroups++; continue; }
-            var files = g.Source.Group.Files;
-            var keep = files[g.SelectedIndex];
-            plans.Add(new GroupPlan(keep, files.Where(f => !ReferenceEquals(f, keep)).ToList()));
-        }
+        var merger = new BaseMerger(new ShellFileRemover(WinRT.Interop.WindowNative.GetWindowHandle(this)), new RecycleBinInfo());
 
-        var deleter = new SafeDeleter(new ShellFileRemover(WinRT.Interop.WindowNative.GetWindowHandle(this)), new RecycleBinInfo());
-        var summary = deleter.Summarize(plans, skippedGroups);
-        if (summary.FileCount == 0)
+        // Check every file of the other folders against BASE (SHA-1).
+        var plan = await RunWithProgressAsync("Comparing the folders with BASE…",
+            (progress, ct) => merger.Analyze(request.Base, request.Folders, request.SkippedFiles, progress, ct),
+            "Couldn't compare the folders with BASE", null);
+        if (plan == null) return;   // cancelled or failed
+
+        if (plan.Count(BaseAction.DeleteRedundant) == 0 && plan.Count(BaseAction.MoveIn) == 0)
         {
-            await ShowMessageAsync("Nothing to delete", "Every group is set to \"Keep all / skip group\".");
+            await ShowMessageAsync("Nothing to do", plan.Items.Count == 0
+                ? "The selected folders have no files."
+                : "None of the files in the selected folders can be handled; they're all left in place.");
             return;
         }
 
-        // Step 2/3: confirmation, with files that can't be recycled flagged.
-        if (!await ConfirmDeletionAsync(summary)) return;
+        if (!await ConfirmBaseMergeAsync(plan)) return;
 
         var approvedPermanent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (summary.Permanent.Count > 0)
+        if (plan.Permanent.Count > 0)
         {
-            var choice = await ConfirmPermanentAsync(summary.Permanent);
-            if (choice == ContentDialogResult.None) return;                     // cancel merge
+            var choice = await ConfirmPermanentAsync(plan.Permanent);
+            if (choice == ContentDialogResult.None) return;
             if (choice == ContentDialogResult.Primary)
-                foreach (var p in summary.Permanent) approvedPermanent.Add(p.Path);
-            // Secondary: skip those files, recycle the rest.
+                foreach (var p in plan.Permanent) approvedPermanent.Add(p.Path);
         }
 
-        // Steps 4–6: verify, delete, log.
-        var report = await RunDeletionWithProgressAsync(deleter, plans, approvedPermanent);
+        var logPath = AppFolder.NewLogPath();
+        var report = await RunWithProgressAsync("Merging into BASE…",
+            (progress, ct) => merger.Execute(plan, approvedPermanent, logPath, progress, ct),
+            "The merge stopped because of an error", logPath);
         if (report == null) return;
 
-        // Step 7: update results.
+        // Update results in place: moved files get their BASE path, deleted copies go, single-file groups go.
+        var moved = report.Moved.ToDictionary(m => m.Source, m => m.Target, StringComparer.OrdinalIgnoreCase);
         var deleted = new HashSet<string>(report.Deleted.Select(d => d.Path), StringComparer.OrdinalIgnoreCase);
         foreach (var g in _groups.ToList())
         {
-            g.RemovePaths(deleted);
+            g.ApplyMoves(moved, deleted);
             if (g.Count < 2) _groups.Remove(g);
         }
         RefreshResultCounts();
-        CloseMerge();
+        if (_groups.Count > 0) MergeViewControl.Initialize(_groups, AppWindow.Id);
+        else CloseMerge();
 
         int recycled = report.Deleted.Count(d => d.Method == DeletionMethod.RecycleBin);
-        int permanent = report.Deleted.Count - recycled;
-        var text = $"Deleted {report.Deleted.Count:N0} file(s): {recycled:N0} to the Recycle Bin, {permanent:N0} permanently.\n" +
-                   $"Skipped after re-checking: {report.Skipped.Count:N0}\nFailed: {report.Failed.Count:N0}\n\nLog: {report.LogPath}";
-        if (report.Cancelled) text = "The merge was cancelled. Files already deleted stay deleted.\n\n" + text;
+        var text = $"Moved into BASE: {report.Moved.Count:N0}\n" +
+                   $"Deleted (already in BASE): {report.Deleted.Count:N0}  ({recycled:N0} to the Recycle Bin, {report.Deleted.Count - recycled:N0} permanently)\n" +
+                   $"Left in place: {report.Skipped.Count:N0}\n" +
+                   $"Failed: {report.Failed.Count:N0}\n" +
+                   $"Folders removed: {report.RemovedFolders.Count:N0}\n";
+        if (report.KeptFolders.Count > 0)
+            text += "\nFolders kept because they aren't empty:\n" + string.Join("\n", report.KeptFolders.Select(k => $"  {k.Path}  ({k.Reason})")) + "\n";
+        text += $"\nLog: {report.LogPath}";
+        if (report.Cancelled) text = "The merge was cancelled. Files already moved or deleted stay that way.\n\n" + text;
         var done = NewDialog(report.Cancelled ? "Merge cancelled" : "Merge finished", text);
         done.PrimaryButtonText = "Open log";
         done.CloseButtonText = "OK";
@@ -377,30 +380,59 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task<bool> ConfirmDeletionAsync(DeletionSummary s)
+    private async Task<bool> ConfirmBaseMergeAsync(BaseMergePlan plan)
     {
         var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(new TextBlock { Text = $"Files to delete: {s.FileCount:N0}" });
-        panel.Children.Add(new TextBlock { Text = $"Total size: {SizeFormat.Format(s.TotalBytes)}  ({s.TotalBytes:N0} bytes)" });
-        panel.Children.Add(new TextBlock { Text = $"Groups skipped: {s.GroupsSkipped:N0}" });
         panel.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            Text = "Files go to the Recycle Bin. Each file and the file being kept are re-checked right before deletion; files that no longer match are skipped.",
+            Text = $"BASE (kept as is):  {plan.Base}\n\nFolders merged into BASE, then deleted once empty:\n" +
+                   string.Join("\n", plan.Folders.Select(f => "  " + f)),
         });
-        if (s.Permanent.Count > 0)
+        panel.Children.Add(new TextBlock
+        {
+            Text = $"Already in BASE, deleted from the other folders: {plan.Count(BaseAction.DeleteRedundant):N0}  ({SizeFormat.Format(plan.Bytes(BaseAction.DeleteRedundant))})\n" +
+                   $"Not in BASE yet, moved into BASE: {plan.Count(BaseAction.MoveIn):N0}  ({SizeFormat.Format(plan.Bytes(BaseAction.MoveIn))})" +
+                   (plan.RenamedCount > 0 ? $"\n    of which renamed \"name (2)\" because a different file has the name: {plan.RenamedCount:N0}" : "") +
+                   $"\nLeft in place (their folders are kept): {plan.Count(BaseAction.Skip):N0}",
+        });
+        var renamed = plan.Items.Where(i => i.Action == BaseAction.MoveIn && i.Renamed).ToList();
+        if (renamed.Count > 0)
+        {
+            panel.Children.Add(new TextBlock { Text = "Renamed when moved into BASE:", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            panel.Children.Add(new ListView
+            {
+                MaxHeight = 140, SelectionMode = ListViewSelectionMode.None,
+                ItemsSource = renamed.Select(i => $"{i.Source}  →  {i.Target}").ToList(),
+            });
+        }
+        var left = plan.Items.Where(i => i.Action == BaseAction.Skip).ToList();
+        if (left.Count > 0)
+        {
+            panel.Children.Add(new TextBlock { Text = "Left in place:", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            panel.Children.Add(new ListView
+            {
+                MaxHeight = 140, SelectionMode = ListViewSelectionMode.None,
+                ItemsSource = left.Select(i => $"{i.Source}  —  {i.Reason}").ToList(),
+            });
+        }
+        if (plan.Permanent.Count > 0)
         {
             panel.Children.Add(new InfoBar
             {
                 IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning,
-                Title = $"{s.Permanent.Count:N0} file(s) can't go to the Recycle Bin",
+                Title = $"{plan.Permanent.Count:N0} file(s) can't go to the Recycle Bin",
                 Message = "They would be deleted permanently. You'll be asked to confirm that separately.",
             });
-            panel.Children.Add(PermanentList(s.Permanent));
         }
-        var dlg = NewDialog("Delete duplicate files?", panel);
-        dlg.PrimaryButtonText = "Delete";
+        panel.Children.Add(new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+            Text = "Nothing in BASE is deleted or overwritten. Each file is re-checked (SHA-1) right before it is deleted. Moves to another drive copy the file, verify the copy's SHA-1, then remove the original.",
+        });
+        var dlg = NewDialog("Merge into BASE?", new ScrollViewer { Content = panel, MaxHeight = 540 });
+        dlg.PrimaryButtonText = "Merge";
         dlg.CloseButtonText = "Cancel";
         dlg.DefaultButton = ContentDialogButton.Close;
         return await dlg.ShowAsync() == ContentDialogResult.Primary;
@@ -413,9 +445,11 @@ public sealed partial class MainWindow : Window
         {
             TextWrapping = TextWrapping.Wrap,
             Text = $"{items.Count:N0} file(s) ({SizeFormat.Format(items.Sum(i => i.Size))}) are on a drive without a Recycle Bin, or can't be recycled. " +
-                   "Deleting them is permanent: they can't be restored from the Recycle Bin.",
+                   "Deleting them is permanent: they can't be restored from the Recycle Bin. Their content is already in BASE.",
         });
-        panel.Children.Add(PermanentList(items));
+        var list = new ListView { MaxHeight = 220, SelectionMode = ListViewSelectionMode.None };
+        list.ItemsSource = items.Select(i => $"{i.Path}  —  {i.Reason}").ToList();
+        panel.Children.Add(list);
         var dlg = NewDialog("Delete these files permanently?", panel);
         dlg.PrimaryButtonText = "Delete permanently";
         dlg.SecondaryButtonText = "Skip these files";
@@ -424,25 +458,9 @@ public sealed partial class MainWindow : Window
         return await dlg.ShowAsync();
     }
 
-    private static FrameworkElement PermanentList(IReadOnlyList<PermanentItem> items)
-    {
-        var list = new ListView { MaxHeight = 220, SelectionMode = ListViewSelectionMode.None };
-        list.ItemsSource = items.Select(i => $"{i.Path}  —  {i.Reason}").ToList();
-        return list;
-    }
-
-    private async Task<DeletionReport?> RunDeletionWithProgressAsync(SafeDeleter deleter, List<GroupPlan> plans, ISet<string> approvedPermanent)
-    {
-        var logPath = SafeDeleter.NewLogPath();
-        var props = _resultProps;
-        return await RunWithProgressAsync("Deleting files…",
-            (progress, ct) => deleter.Run(plans, props, approvedPermanent, logPath, progress, ct),
-            "The merge stopped because of an error", logPath);
-    }
-
     /// <summary>
     /// Runs work on an STA thread (the shell's Recycle Bin API needs one) behind a modal progress dialog with Cancel.
-    /// Returns default when the work threw (the error is shown); cancellation is the work's own business.
+    /// Returns null when the work threw (the error is shown, unless it was a cancellation).
     /// </summary>
     private async Task<T?> RunWithProgressAsync<T>(string title, Func<DeletionProgress, CancellationToken, T> work,
         string errorTitle, string? logPath) where T : class
@@ -482,138 +500,6 @@ public sealed partial class MainWindow : Window
         if (error != null && !IsCancellation(error))
             await ShowMessageAsync(errorTitle, error.Message + (logPath != null ? $"\n\nLog: {logPath}" : ""));
         return result;
-    }
-
-    // ---------------------------------------------------------------- move folder into destination
-
-    private async Task RunFolderMoveAsync(string origin, string destination)
-    {
-        var writeError = AppFolder.CheckWritable();
-        if (writeError != null)
-        {
-            await ShowMessageAsync("Move blocked: the app's folder isn't writable",
-                $"Before moving anything, the app writes a log to its own folder:\n\n{AppFolder.Path}\n\n" +
-                $"That folder can't be written to ({writeError}). Move the app to a folder you can write to, or give your account write access to it, then try again.");
-            return;
-        }
-        var invalid = FolderMerger.Validate(origin, destination);
-        if (invalid != null) { await ShowMessageAsync("Can't move the folder", invalid); return; }
-
-        var merger = new FolderMerger(new ShellFileRemover(WinRT.Interop.WindowNative.GetWindowHandle(this)), new RecycleBinInfo());
-        var props = _resultProps;
-
-        // Look at every file first: move, duplicate already there, or conflict.
-        var plan = await RunWithProgressAsync("Checking the origin folder…",
-            (progress, ct) => merger.Analyze(origin, destination, props, progress, ct),
-            "Couldn't check the origin folder", null);
-        if (plan == null) return;   // cancelled or failed
-
-        int moves = plan.Count(MoveAction.Move), dups = plan.Count(MoveAction.DeleteDuplicate);
-        if (moves == 0 && dups == 0)
-        {
-            await ShowMessageAsync("Nothing to move",
-                plan.Items.Count == 0 ? "The origin folder has no files." : "None of the origin's files can be moved; see the skipped items in the log after a move.");
-            return;
-        }
-
-        if (!await ConfirmFolderMoveAsync(plan, props)) return;
-
-        var approvedPermanent = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (plan.Permanent.Count > 0)
-        {
-            var choice = await ConfirmPermanentAsync(plan.Permanent);
-            if (choice == ContentDialogResult.None) return;
-            if (choice == ContentDialogResult.Primary)
-                foreach (var p in plan.Permanent) approvedPermanent.Add(p.Path);
-        }
-
-        var logPath = SafeDeleter.NewLogPath();
-        var report = await RunWithProgressAsync("Moving files…",
-            (progress, ct) => merger.Execute(plan, props, approvedPermanent, logPath, progress, ct),
-            "The move stopped because of an error", logPath);
-        if (report == null) return;
-
-        // Update results in place: rewrite moved paths, drop deleted copies, drop groups left with one file.
-        var moved = report.Moved.ToDictionary(m => m.Source, m => m.Target, StringComparer.OrdinalIgnoreCase);
-        var deleted = new HashSet<string>(report.DeletedDuplicates.Select(d => d.Path), StringComparer.OrdinalIgnoreCase);
-        foreach (var g in _groups.ToList())
-        {
-            g.ApplyMoves(moved, deleted);
-            if (g.Count < 2) _groups.Remove(g);
-        }
-        RefreshResultCounts();
-        if (_groups.Count > 0) MergeViewControl.Refresh(_groups);
-        else CloseMerge();
-
-        int conflicts = report.Skipped.Count;
-        var text = $"Moved: {report.Moved.Count:N0} file(s)\n" +
-                   $"Duplicates already at the destination, origin copy deleted: {report.DeletedDuplicates.Count:N0}\n" +
-                   $"Left in the origin (conflicts and skips): {conflicts:N0}\n" +
-                   $"Failed: {report.Failed.Count:N0}\n" +
-                   $"Empty folders removed: {report.RemovedFolders.Count:N0}\n\n" +
-                   (report.OriginRemoved ? $"The origin folder was removed:\n{plan.Origin}" : $"The origin folder was kept because it isn't empty:\n{plan.Origin}") +
-                   $"\n\nLog: {report.LogPath}";
-        if (report.Cancelled) text = "The move was cancelled. Files already moved stay moved.\n\n" + text;
-        var done = NewDialog(report.Cancelled ? "Move cancelled" : "Move finished", text);
-        done.PrimaryButtonText = "Open log";
-        done.CloseButtonText = "OK";
-        done.DefaultButton = ContentDialogButton.Close;
-        if (await done.ShowAsync() == ContentDialogResult.Primary)
-        {
-            try { Process.Start(new ProcessStartInfo(report.LogPath) { UseShellExecute = true }); } catch { }
-        }
-    }
-
-    private async Task<bool> ConfirmFolderMoveAsync(FolderMovePlan plan, MatchProperties props)
-    {
-        var panel = new StackPanel { Spacing = 8 };
-        panel.Children.Add(new TextBlock { TextWrapping = TextWrapping.Wrap, Text = $"From:  {plan.Origin}\nInto:  {plan.Destination}" });
-        panel.Children.Add(new TextBlock
-        {
-            Text = $"Files to move: {plan.Count(MoveAction.Move):N0}  ({SizeFormat.Format(plan.Bytes(MoveAction.Move))})\n" +
-                   $"Already at the destination as duplicates, origin copy deleted: {plan.Count(MoveAction.DeleteDuplicate):N0}  ({SizeFormat.Format(plan.Bytes(MoveAction.DeleteDuplicate))})\n" +
-                   $"Conflicts, left in the origin: {plan.Count(MoveAction.Conflict):N0}\n" +
-                   $"Other items left in place: {plan.Count(MoveAction.Skip):N0}",
-        });
-        if (!props.HasFlag(MatchProperties.Content) && plan.Count(MoveAction.DeleteDuplicate) > 0)
-        {
-            panel.Children.Add(new InfoBar
-            {
-                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning,
-                Title = "Content isn't compared",
-                Message = $"Duplicates are judged only by the scan's properties ({props}). A file at the destination that matches on those counts as a duplicate even if its content differs.",
-            });
-        }
-        var notMoved = plan.Items.Where(i => i.Action is MoveAction.Conflict or MoveAction.Skip).ToList();
-        if (notMoved.Count > 0)
-        {
-            panel.Children.Add(new TextBlock { Text = "Left in the origin:", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
-            panel.Children.Add(new ListView
-            {
-                MaxHeight = 160, SelectionMode = ListViewSelectionMode.None,
-                ItemsSource = notMoved.Select(i => $"{i.Source}  —  {i.Reason}").ToList(),
-            });
-        }
-        if (plan.Permanent.Count > 0)
-        {
-            panel.Children.Add(new InfoBar
-            {
-                IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning,
-                Title = $"{plan.Permanent.Count:N0} duplicate(s) can't go to the Recycle Bin",
-                Message = "They would be deleted permanently. You'll be asked to confirm that separately.",
-            });
-        }
-        panel.Children.Add(new TextBlock
-        {
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            Text = "Every file is re-checked right before it is moved or deleted. Moves to another drive copy the file, verify the copy's SHA-1, then remove the original. Empty origin folders are removed at the end.",
-        });
-        var dlg = NewDialog("Move folder into destination?", new ScrollViewer { Content = panel, MaxHeight = 520 });
-        dlg.PrimaryButtonText = "Move";
-        dlg.CloseButtonText = "Cancel";
-        dlg.DefaultButton = ContentDialogButton.Close;
-        return await dlg.ShowAsync() == ContentDialogResult.Primary;
     }
 
     /// <summary>The shell's Recycle Bin API expects a single-threaded apartment.</summary>

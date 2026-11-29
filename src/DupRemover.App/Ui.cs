@@ -20,10 +20,10 @@ public static class Ui
         _ => "",                        // folder
     };
 
-    public static Brush StatusBrush(MergeStatus s) => (Brush)Application.Current.Resources[s switch
+    public static Brush StatusBrush(BaseStatus s) => (Brush)Application.Current.Resources[s switch
     {
-        MergeStatus.Flagged or MergeStatus.NeedsPick => "SystemFillColorCriticalBrush",
-        MergeStatus.Keep => "SystemFillColorSuccessBrush",
+        BaseStatus.InBase => "SystemFillColorSuccessBrush",
+        BaseStatus.NotInBase => "SystemFillColorCautionBrush",
         _ => "TextFillColorSecondaryBrush",
     }];
 }

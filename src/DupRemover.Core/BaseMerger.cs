@@ -1,0 +1,431 @@
+using System.IO.Enumeration;
+using System.Text;
+
+namespace DupRemover.Core;
+
+public enum BaseAction
+{
+    /// <summary>The same content (SHA-1) is already somewhere in BASE: delete this copy.</summary>
+    DeleteRedundant,
+    /// <summary>Not in BASE yet: move it to the same relative path inside BASE (renamed "name (2).ext" if that path is taken).</summary>
+    MoveIn,
+    /// <summary>Left where it is (link, cloud-only, unreadable, skipped group); its folder is kept.</summary>
+    Skip,
+}
+
+/// <param name="Target">DeleteRedundant: the BASE copy that stays. MoveIn: where the file goes inside BASE.</param>
+public sealed record BaseItem(string Source, string Target, long Size, BaseAction Action, string? Reason, bool Renamed = false);
+
+public sealed class BaseMergePlan
+{
+    public required string Base { get; init; }
+    public required IReadOnlyList<string> Folders { get; init; }
+    public required IReadOnlyList<BaseItem> Items { get; init; }
+    public required IReadOnlyList<PermanentItem> Permanent { get; init; }
+
+    public int Count(BaseAction a) => Items.Count(i => i.Action == a);
+    public long Bytes(BaseAction a) => Items.Where(i => i.Action == a).Sum(i => i.Size);
+    public int RenamedCount => Items.Count(i => i.Action == BaseAction.MoveIn && i.Renamed);
+}
+
+public sealed record MovedItem(string Source, string Target);
+
+public sealed class BaseMergeReport
+{
+    public List<MovedItem> Moved { get; } = [];
+    public List<DeletedItem> Deleted { get; } = [];
+    public List<SkippedItem> Skipped { get; } = [];
+    public List<SkippedItem> Failed { get; } = [];
+    public List<string> RemovedFolders { get; } = [];
+    /// <summary>Other folders that still exist after the merge, and why.</summary>
+    public List<SkippedItem> KeptFolders { get; } = [];
+    public bool Cancelled { get; set; }
+    public string LogPath { get; set; } = "";
+}
+
+/// <summary>
+/// Makes BASE the single source of truth: every file in the other folders is either already in BASE
+/// (same SHA-1, anywhere in BASE) and deleted, or moved into BASE at the same relative path.
+/// Other folders are removed once empty. Nothing inside BASE is ever deleted or overwritten.
+/// </summary>
+public sealed class BaseMerger
+{
+    private readonly IFileRemover _remover;
+    private readonly IRecycleBinPolicy _policy;
+    private readonly FileHasher _hasher;
+    private readonly FileVerifier _verifier;
+    private const MatchProperties ContentCheck = MatchProperties.Size | MatchProperties.Content;
+
+    public BaseMerger(IFileRemover remover, IRecycleBinPolicy policy, FileHasher? hasher = null)
+    {
+        _remover = remover;
+        _policy = policy;
+        _hasher = hasher ?? DuplicateFinder.ComputeSha1;
+        _verifier = new FileVerifier(_hasher);
+    }
+
+    // ------------------------------------------------------------------ validation / suggestions
+
+    public static string? ValidateBase(string? basePath)
+    {
+        if (string.IsNullOrWhiteSpace(basePath)) return "Choose the BASE folder.";
+        try { basePath = PathUtil.Normalize(basePath); } catch (Exception e) { return "Invalid path: " + e.Message; }
+        return Directory.Exists(basePath) ? null : "The BASE folder doesn't exist.";
+    }
+
+    /// <summary>Null if <paramref name="folder"/> may be merged into BASE and then deleted.</summary>
+    public static string? ValidateFolder(string basePath, string folder)
+    {
+        string b, f;
+        try { b = PathUtil.Normalize(basePath); f = PathUtil.Normalize(folder); }
+        catch (Exception e) { return "Invalid path: " + e.Message; }
+        if (!Directory.Exists(f)) return "Folder doesn't exist";
+        if (Path.GetPathRoot(f)!.Equals(f, StringComparison.OrdinalIgnoreCase)) return "A drive root can't be merged and deleted";
+        if (f.Equals(b, StringComparison.OrdinalIgnoreCase)) return "This is the BASE folder";
+        if (PathUtil.IsSameOrUnder(f, b)) return "Inside BASE (BASE is never changed)";
+        if (PathUtil.IsSameOrUnder(b, f)) return "Contains BASE";
+        return null;
+    }
+
+    /// <summary>Deduplicates and drops folders that lie inside another folder of the list.</summary>
+    public static List<string> Collapse(IEnumerable<string> folders)
+    {
+        var list = folders.Select(PathUtil.Normalize).Distinct(PathUtil.Comparer).OrderBy(f => f.Length).ToList();
+        var result = new List<string>();
+        foreach (var f in list)
+            if (!result.Any(r => PathUtil.IsSameOrUnder(f, r))) result.Add(f);
+        return result.OrderBy(f => f, PathUtil.Comparer).ToList();
+    }
+
+    /// <summary>Folders holding at least one duplicate of a BASE file: the parent folders of the outside copies.</summary>
+    public static List<string> SuggestFolders(string basePath, IEnumerable<IReadOnlyList<string>> groups)
+    {
+        var b = PathUtil.Normalize(basePath);
+        var parents = new List<string>();
+        foreach (var g in groups)
+        {
+            if (!g.Any(p => PathUtil.IsSameOrUnder(p, b))) continue;
+            foreach (var p in g.Where(p => !PathUtil.IsSameOrUnder(p, b)))
+            {
+                var parent = Path.GetDirectoryName(p);
+                if (parent != null && ValidateFolder(b, parent) == null) parents.Add(parent);
+            }
+        }
+        return Collapse(parents);
+    }
+
+    // ------------------------------------------------------------------ analysis
+
+    /// <param name="skippedFiles">Files in groups the user chose to skip: left where they are.</param>
+    public BaseMergePlan Analyze(string basePath, IReadOnlyList<string> folders, ISet<string> skippedFiles,
+        DeletionProgress progress, CancellationToken ct)
+    {
+        var b = PathUtil.Normalize(basePath);
+        if (ValidateBase(b) is string be) throw new InvalidOperationException(be);
+        var others = Collapse(folders);
+        foreach (var f in others)
+            if (ValidateFolder(b, f) is string fe) throw new InvalidOperationException($"{f}: {fe}");
+
+        // Index BASE by size; hash BASE files only when an outside file has the same size.
+        var baseBySize = new Dictionary<long, List<string>>();
+        foreach (var (path, _, len, isDir, isLink) in Walk(b, progress, ct, null))
+        {
+            if (isDir || isLink) continue;
+            if (!baseBySize.TryGetValue(len, out var l)) baseBySize[len] = l = [];
+            l.Add(path);
+        }
+        var hashCache = new Dictionary<string, string?>(PathUtil.Comparer);
+        string? HashOf(string p)
+        {
+            if (hashCache.TryGetValue(p, out var h)) return h;
+            try { h = _hasher(p, _ => { }, ct); }
+            catch (OperationCanceledException) { throw; }
+            catch { h = null; }
+            return hashCache[p] = h;
+        }
+
+        // Content and paths already claimed by files planned to move in (so two identical outside files don't both move in).
+        var plannedContent = new Dictionary<(long, string), string>();
+        var plannedTargets = new HashSet<string>(PathUtil.Comparer);
+        var items = new List<BaseItem>();
+
+        foreach (var folder in others)
+        {
+            foreach (var (path, attr, len, isDir, isLink) in Walk(folder, progress, ct, items))
+            {
+                if (isLink) { items.Add(new BaseItem(path, "", 0, BaseAction.Skip, "Link or junction (not followed); left in place")); continue; }
+                if (isDir) continue;
+                progress.CurrentPath = path;
+                progress.Step();
+
+                if (skippedFiles.Contains(path)) { items.Add(new BaseItem(path, "", len, BaseAction.Skip, "In a group you chose to skip")); continue; }
+                if (FileProbe.IsCloudOnly(attr)) { items.Add(new BaseItem(path, "", len, BaseAction.Skip, "Cloud-only file (not downloaded)")); continue; }
+
+                string hash;
+                try { hash = _hasher(path, _ => { }, ct); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e) { items.Add(new BaseItem(path, "", len, BaseAction.Skip, FileProbe.DescribeReadError(e))); continue; }
+
+                string? inBase = null;
+                if (baseBySize.TryGetValue(len, out var candidates))
+                    inBase = candidates.FirstOrDefault(c => HashOf(c) == hash);
+                if (inBase == null && plannedContent.TryGetValue((len, hash), out var planned)) inBase = planned;
+                if (inBase != null)
+                {
+                    items.Add(new BaseItem(path, inBase, len, BaseAction.DeleteRedundant, null));
+                    continue;
+                }
+
+                var target = Path.Combine(b, Path.GetRelativePath(folder, path));
+                bool renamed = false;
+                if (File.Exists(target) || Directory.Exists(target) || plannedTargets.Contains(target))
+                {
+                    target = FreeName(target, plannedTargets);
+                    renamed = true;
+                }
+                plannedTargets.Add(target);
+                plannedContent[(len, hash)] = target;
+                items.Add(new BaseItem(path, target, len, BaseAction.MoveIn,
+                    renamed ? "A different file with this name is already in BASE" : null, renamed));
+            }
+        }
+
+        var permanent = items.Where(i => i.Action == BaseAction.DeleteRedundant)
+            .Select(i => (i, reason: _policy.GetPermanentReason(i.Source, i.Size)))
+            .Where(x => x.reason != null)
+            .Select(x => new PermanentItem(x.i.Source, x.i.Size, x.reason!))
+            .ToList();
+        return new BaseMergePlan { Base = b, Folders = others, Items = items, Permanent = permanent };
+    }
+
+    /// <summary>Recursive listing that never follows symbolic links or junctions (it reports them as links).</summary>
+    private static IEnumerable<(string Path, FileAttributes Attr, long Len, bool IsDir, bool IsLink)> Walk(
+        string root, DeletionProgress progress, CancellationToken ct, List<BaseItem>? errors)
+    {
+        var opts = new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = false, AttributesToSkip = 0 };
+        var stack = new Stack<string>();
+        stack.Push(root);
+        while (stack.Count > 0)
+        {
+            ct.ThrowIfCancellationRequested();
+            var dir = stack.Pop();
+            progress.CurrentPath = dir;
+            List<(string, FileAttributes, long, bool)> entries;
+            try
+            {
+                entries = new FileSystemEnumerable<(string, FileAttributes, long, bool)>(dir,
+                    (ref FileSystemEntry e) => (e.ToFullPath(), e.Attributes, e.Length, e.IsDirectory), opts).ToList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                errors?.Add(new BaseItem(dir, "", 0, BaseAction.Skip, "Folder can't be read; left in place: " + e.Message));
+                continue;
+            }
+            var subdirs = new List<string>();
+            foreach (var (path, attr, len, isDir) in entries)
+            {
+                bool isLink = (attr & FileAttributes.ReparsePoint) != 0 &&
+                              FileProbe.GetReparseKind(path) is ReparseKind.SymbolicLink or ReparseKind.JunctionOrMountPoint;
+                yield return (path, attr, len, isDir, isLink);
+                if (isDir && !isLink) subdirs.Add(path);
+            }
+            subdirs.Sort(PathUtil.Comparer);
+            for (int i = subdirs.Count - 1; i >= 0; i--) stack.Push(subdirs[i]);
+        }
+    }
+
+    /// <summary>"name (2).ext", "name (3).ext", ... — the first one not on disk and not already planned.</summary>
+    public static string FreeName(string path, ISet<string>? taken = null)
+    {
+        var dir = Path.GetDirectoryName(path)!;
+        var name = Path.GetFileNameWithoutExtension(path);
+        var ext = Path.GetExtension(path);
+        for (int n = 2; ; n++)
+        {
+            var candidate = Path.Combine(dir, $"{name} ({n}){ext}");
+            if (!File.Exists(candidate) && !Directory.Exists(candidate) && (taken == null || !taken.Contains(candidate)))
+                return candidate;
+        }
+    }
+
+    // ------------------------------------------------------------------ execution
+
+    /// <param name="approvedPermanent">Redundant copies the user confirmed for permanent deletion.</param>
+    public BaseMergeReport Execute(BaseMergePlan plan, ISet<string> approvedPermanent, string logPath,
+        DeletionProgress progress, CancellationToken ct)
+    {
+        var report = new BaseMergeReport { LogPath = logPath };
+        progress.Total = plan.Items.Count;
+        using var log = new StreamWriter(logPath, false, new UTF8Encoding(true)) { AutoFlush = true };
+        log.WriteLine("Duplicate File Remover — merge into BASE log");
+        log.WriteLine($"Started:  {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+        log.WriteLine($"BASE:     {plan.Base}");
+        foreach (var f in plan.Folders) log.WriteLine($"Folder:   {f}");
+        log.WriteLine($"Already in BASE (to delete): {plan.Count(BaseAction.DeleteRedundant)}, to move into BASE: {plan.Count(BaseAction.MoveIn)} " +
+                      $"({plan.RenamedCount} renamed), left in place: {plan.Count(BaseAction.Skip)}");
+        log.WriteLine();
+
+        void Skip(string path, string reason)
+        {
+            report.Skipped.Add(new SkippedItem(path, reason));
+            log.WriteLine($"SKIPPED                 {path}  —  {reason}");
+        }
+
+        void DeleteRedundant(string source, string keptInBase)
+        {
+            var (fail, _) = _verifier.Verify(keptInBase, source, ContentCheck, ct);
+            if (fail != null) { Skip(source, "Re-check against BASE failed: " + fail); return; }
+            var permanentReason = _policy.GetPermanentReason(source, new FileInfo(source).Length);
+            if (permanentReason != null && !approvedPermanent.Contains(source))
+            {
+                Skip(source, $"Would be deleted permanently ({permanentReason}) and that wasn't confirmed");
+                return;
+            }
+            FileOps.ClearReadOnly(source);
+            if (permanentReason != null) _remover.DeletePermanently(source); else _remover.Recycle(source);
+            var method = permanentReason != null ? DeletionMethod.Permanent : DeletionMethod.RecycleBin;
+            report.Deleted.Add(new DeletedItem(source, method));
+            log.WriteLine($"{(method == DeletionMethod.Permanent ? "DELETED (permanent)    " : "DELETED (Recycle Bin)  ")} {source}  (already in BASE: {keptInBase})");
+        }
+
+        try
+        {
+            foreach (var item in plan.Items)
+            {
+                ct.ThrowIfCancellationRequested();
+                progress.CurrentPath = item.Source;
+                try
+                {
+                    switch (item.Action)
+                    {
+                        case BaseAction.Skip:
+                            Skip(item.Source, item.Reason ?? "");
+                            break;
+
+                        case BaseAction.DeleteRedundant:
+                            if (!File.Exists(item.Source)) { Skip(item.Source, "File no longer exists"); break; }
+                            DeleteRedundant(item.Source, item.Target);
+                            break;
+
+                        case BaseAction.MoveIn:
+                            if (!File.Exists(item.Source)) { Skip(item.Source, "File no longer exists"); break; }
+                            var target = item.Target;
+                            bool renamed = item.Renamed;
+                            if (File.Exists(target))
+                            {
+                                // Something arrived at the target since the analysis: same content → it's already in BASE.
+                                if (_verifier.Verify(target, item.Source, ContentCheck, ct).Failure == null)
+                                {
+                                    DeleteRedundant(item.Source, target);
+                                    break;
+                                }
+                                target = FreeName(target);
+                                renamed = true;
+                            }
+                            else if (Directory.Exists(target)) { target = FreeName(target); renamed = true; }
+                            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                            FileOps.Move(item.Source, target, _hasher, ct);
+                            report.Moved.Add(new MovedItem(item.Source, target));
+                            log.WriteLine($"MOVED INTO BASE         {item.Source}  ->  {target}{(renamed ? "  (renamed: a different file has the original name)" : "")}");
+                            break;
+                    }
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception e)
+                {
+                    report.Failed.Add(new SkippedItem(item.Source, e.Message));
+                    log.WriteLine($"FAILED                  {item.Source}  —  {e.Message}");
+                }
+                finally { progress.Step(); }
+            }
+        }
+        catch (OperationCanceledException) { report.Cancelled = true; }
+
+        foreach (var folder in plan.Folders)
+        {
+            report.RemovedFolders.AddRange(FileOps.RemoveEmptyFolders(folder, log));
+            if (Directory.Exists(folder))
+            {
+                int left = 0;
+                try { left = Directory.EnumerateFileSystemEntries(folder, "*", SearchOption.AllDirectories).Count(); } catch { }
+                report.KeptFolders.Add(new SkippedItem(folder, $"Not empty ({left:N0} item(s) left)"));
+                log.WriteLine($"FOLDER KEPT             {folder}  —  not empty ({left:N0} item(s) left)");
+            }
+        }
+
+        log.WriteLine();
+        log.WriteLine($"Finished: {DateTime.Now:yyyy-MM-dd HH:mm:ss}{(report.Cancelled ? "  (cancelled by the user)" : "")}");
+        log.WriteLine($"Moved into BASE: {report.Moved.Count}, deleted: {report.Deleted.Count}, skipped: {report.Skipped.Count}, " +
+                      $"failed: {report.Failed.Count}, folders removed: {report.RemovedFolders.Count}, folders kept: {report.KeptFolders.Count}");
+        return report;
+    }
+}
+
+internal static class FileOps
+{
+    public static void ClearReadOnly(string path)
+    {
+        var a = File.GetAttributes(path);
+        if ((a & FileAttributes.ReadOnly) != 0) File.SetAttributes(path, a & ~FileAttributes.ReadOnly);
+    }
+
+    public static bool SameVolume(string a, string b) =>
+        string.Equals(Path.GetPathRoot(a), Path.GetPathRoot(b), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Same drive: rename. Other drive: copy to a temp name, check the copy's SHA-1, rename into place, delete the source.</summary>
+    public static void Move(string source, string target, FileHasher hasher, CancellationToken ct)
+    {
+        if (SameVolume(source, target)) { File.Move(source, target, overwrite: false); return; }
+        var tmp = target + ".dupremover-tmp";
+        File.Copy(source, tmp, overwrite: false);
+        try
+        {
+            if (!hasher(source, _ => { }, ct).Equals(hasher(tmp, _ => { }, ct), StringComparison.OrdinalIgnoreCase))
+                throw new IOException("The copy on the destination drive doesn't match the original (SHA-1 differs)");
+            File.Move(tmp, target, overwrite: false);
+        }
+        catch
+        {
+            try { ClearReadOnly(tmp); File.Delete(tmp); } catch { }
+            throw;
+        }
+        try { File.SetCreationTimeUtc(target, File.GetCreationTimeUtc(source)); } catch { }
+        ClearReadOnly(source);
+        File.Delete(source);   // its verified copy is in place
+    }
+
+    /// <summary>Removes empty folders below and including <paramref name="root"/>, deepest first. Links are never entered.</summary>
+    public static List<string> RemoveEmptyFolders(string root, StreamWriter log)
+    {
+        var removed = new List<string>();
+        var dirs = new List<string>();
+        void Collect(string dir)
+        {
+            List<string> subs;
+            try { subs = Directory.EnumerateDirectories(dir).ToList(); } catch { return; }
+            foreach (var s in subs)
+            {
+                if ((File.GetAttributes(s) & FileAttributes.ReparsePoint) != 0) continue;
+                Collect(s);
+                dirs.Add(s);
+            }
+        }
+        if (!Directory.Exists(root)) return removed;
+        Collect(root);
+        dirs.Add(root);
+        foreach (var dir in dirs)
+        {
+            try
+            {
+                if (Directory.EnumerateFileSystemEntries(dir).Any()) continue;
+                var attr = File.GetAttributes(dir);
+                if ((attr & FileAttributes.ReadOnly) != 0) File.SetAttributes(dir, attr & ~FileAttributes.ReadOnly);
+                Directory.Delete(dir);
+                removed.Add(dir);
+                log.WriteLine($"REMOVED FOLDER          {dir}");
+            }
+            catch (Exception e) { log.WriteLine($"FOLDER KEPT             {dir}  —  {e.Message}"); }
+        }
+        return removed;
+    }
+}

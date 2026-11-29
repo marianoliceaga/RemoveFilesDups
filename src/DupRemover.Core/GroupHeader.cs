@@ -1,29 +1,5 @@
 namespace DupRemover.Core;
 
-public sealed record RuleOutcome(int? KeepIndex, string? FlagReason)
-{
-    public bool NeedsManualPick => KeepIndex is null;
-}
-
-/// <summary>"Preferred folder/drive": walk the ranked list; the first location holding exactly one copy keeps it.</summary>
-public static class PreferredLocationRule
-{
-    public static RuleOutcome Evaluate(IReadOnlyList<string> filePaths, IReadOnlyList<string> rankedLocations)
-    {
-        foreach (var loc in rankedLocations)
-        {
-            var root = PathUtil.Normalize(loc);
-            var hits = filePaths.Select((p, i) => (p, i)).Where(x => PathUtil.IsSameOrUnder(x.p, root)).ToList();
-            if (hits.Count == 0) continue;
-            if (hits.Count == 1) return new RuleOutcome(hits[0].i, null);
-            return new RuleOutcome(null, $"{hits.Count} copies are in {root}");
-        }
-        return new RuleOutcome(null, rankedLocations.Count == 0
-            ? "No preferred locations"
-            : "No copy is in any preferred location");
-    }
-}
-
 public static class GroupHeader
 {
     public static string Build(DuplicateGroup g, MatchProperties props)
