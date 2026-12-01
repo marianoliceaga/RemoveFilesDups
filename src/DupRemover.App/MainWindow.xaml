@@ -17,7 +17,40 @@
                 <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
             </Style>
         </Grid.Resources>
-        <ContentControl x:Name="MainHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+
+        <!-- ================= Title bar: icon, title, language (caption buttons sit in the right inset) ================= -->
+        <Grid x:Name="TitleBarRow">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="LeftInsetColumn" Width="0" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition x:Name="RightInsetColumn" Width="138" />
+            </Grid.ColumnDefinitions>
+            <!-- Drag area: everything in it moves the window. -->
+            <Grid Grid.Column="1" x:Name="AppTitleBar" Background="Transparent" ColumnSpacing="10" Padding="16,0,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Image x:Name="TitleBarIcon" Source="ms-appx:///Assets/AppIcon.png" Width="18" Height="18" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" x:Name="TitleBarText" local:Tr.Text="App.Title" VerticalAlignment="Center"
+                           Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" />
+            </Grid>
+            <!-- Language: two-segment button; the active language is filled. -->
+            <StackPanel Grid.Column="2" x:Name="LanguagePanel" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,12,0"
+                        local:Tr.Tip="App.LanguageTip">
+                <ToggleButton x:Name="LangEnglish" Content="English" MinWidth="86" Padding="12,3" CornerRadius="4,0,0,4"
+                              Click="LangEnglish_Click" AutomationProperties.Name="English" />
+                <ToggleButton x:Name="LangSpanish" Content="Español" MinWidth="86" Padding="12,3" CornerRadius="0,4,4,0" Margin="-1,0,0,0"
+                              Click="LangSpanish_Click" AutomationProperties.Name="Español" />
+            </StackPanel>
+        </Grid>
+
+        <ContentControl Grid.Row="1" x:Name="MainHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="380" />
@@ -34,9 +67,9 @@
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
-                        <TextBlock Text="Drives and folders" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock local:Tr.Text="Main.Drives" Style="{StaticResource SubtitleTextBlockStyle}" />
                         <TextBlock Grid.Row="1" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="Check folders to scan. Each folder you check is a source; uncheck subfolders to exclude them." />
+                                   local:Tr.Text="Main.DrivesHelp" />
                         <Border Grid.Row="2" CornerRadius="6" BorderThickness="1"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
@@ -46,16 +79,16 @@
                                     <DataTemplate x:DataType="core:FolderNode">
                                         <TreeViewItem ItemsSource="{x:Bind Children}"
                                                       HasUnrealizedChildren="{x:Bind HasUnrealizedChildren, Mode=OneWay}"
-                                                      AutomationProperties.Name="{x:Bind Name}">
+                                                      AutomationProperties.Name="{x:Bind Name, Mode=OneWay}">
                                             <StackPanel Orientation="Horizontal" Spacing="8">
                                                 <CheckBox IsChecked="{x:Bind IsChecked, Mode=TwoWay}" MinWidth="0" Padding="0"
-                                                          VerticalAlignment="Center" AutomationProperties.Name="{x:Bind Name}" />
+                                                          VerticalAlignment="Center" AutomationProperties.Name="{x:Bind Name, Mode=OneWay}" />
                                                 <FontIcon Glyph="{x:Bind local:Ui.NodeGlyph(Kind)}" FontSize="16" VerticalAlignment="Center" />
-                                                <TextBlock Text="{x:Bind Name}" VerticalAlignment="Center"
+                                                <TextBlock Text="{x:Bind Name, Mode=OneWay}" VerticalAlignment="Center"
                                                            FontWeight="{x:Bind local:Ui.SourceWeight(IsSource), Mode=OneWay}" />
                                                 <Border Visibility="{x:Bind local:Ui.Vis(IsSource), Mode=OneWay}" VerticalAlignment="Center"
                                                         CornerRadius="4" Padding="6,0" Background="{ThemeResource AccentFillColorDefaultBrush}">
-                                                    <TextBlock Text="source" FontSize="11" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
+                                                    <TextBlock local:Tr.Text="Main.SourceBadge" FontSize="11" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" />
                                                 </Border>
                                             </StackPanel>
                                         </TreeViewItem>
@@ -96,24 +129,24 @@
 
                             <Border Style="{StaticResource CardBorder}">
                                 <StackPanel Spacing="4">
-                                    <TextBlock Text="Comparison scope" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock local:Tr.Text="Main.Scope" Style="{StaticResource BodyStrongTextBlockStyle}" />
                                     <RadioButton x:Name="ScopeAll" GroupName="Scope" IsChecked="True">
-                                        <TextBlock TextWrapping="Wrap" Text="Compare files from all source folders" />
+                                        <TextBlock TextWrapping="Wrap" local:Tr.Text="Main.ScopeAll" />
                                     </RadioButton>
                                     <RadioButton x:Name="ScopeWithin" GroupName="Scope">
-                                        <TextBlock TextWrapping="Wrap" Text="Compare only files within the same source folder and its subfolders" />
+                                        <TextBlock TextWrapping="Wrap" local:Tr.Text="Main.ScopeWithin" />
                                     </RadioButton>
                                 </StackPanel>
                             </Border>
 
                             <Border Grid.Column="1" Style="{StaticResource CardBorder}">
                                 <StackPanel Spacing="0">
-                                    <TextBlock Text="Find duplicate files on the basis of their properties" TextWrapping="Wrap"
+                                    <TextBlock local:Tr.Text="Main.Props" TextWrapping="Wrap"
                                                Style="{StaticResource BodyStrongTextBlockStyle}" Margin="0,0,0,4" />
-                                    <CheckBox x:Name="PropName" Content="File name" Click="Option_Click" />
-                                    <CheckBox x:Name="PropExt" Content="File extension" Click="Option_Click" />
-                                    <CheckBox x:Name="PropSize" Content="File size" Click="Option_Click" />
-                                    <CheckBox x:Name="PropContent" Content="File Content: SHA-1 (160-Bit) Match 100%" Click="Option_Click" />
+                                    <CheckBox x:Name="PropName" local:Tr.Content="Main.PropName" Click="Option_Click" />
+                                    <CheckBox x:Name="PropExt" local:Tr.Content="Main.PropExt" Click="Option_Click" />
+                                    <CheckBox x:Name="PropSize" local:Tr.Content="Main.PropSize" Click="Option_Click" />
+                                    <CheckBox x:Name="PropContent" local:Tr.Content="Main.PropContent" Click="Option_Click" />
                                 </StackPanel>
                             </Border>
 
@@ -132,32 +165,32 @@
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
-                                    <TextBlock Grid.ColumnSpan="3" Text="Scan filters" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                    <TextBlock Grid.ColumnSpan="3" local:Tr.Text="Main.Filters" Style="{StaticResource BodyStrongTextBlockStyle}" />
 
-                                    <TextBlock Grid.Row="1" Text="Min size" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Row="1" local:Tr.Text="Main.MinSize" VerticalAlignment="Center" />
                                     <NumberBox Grid.Row="1" Grid.Column="1" x:Name="MinSizeBox" Value="1" Minimum="0"
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten" />
                                     <ComboBox Grid.Row="1" Grid.Column="2" x:Name="MinUnit" SelectedIndex="0" MinWidth="80">
                                         <x:String>B</x:String><x:String>KB</x:String><x:String>MB</x:String><x:String>GB</x:String>
                                     </ComboBox>
 
-                                    <TextBlock Grid.Row="2" Text="Max size" VerticalAlignment="Center" />
-                                    <NumberBox Grid.Row="2" Grid.Column="1" x:Name="MaxSizeBox" PlaceholderText="None" Minimum="0"
+                                    <TextBlock Grid.Row="2" local:Tr.Text="Main.MaxSize" VerticalAlignment="Center" />
+                                    <NumberBox Grid.Row="2" Grid.Column="1" x:Name="MaxSizeBox" local:Tr.Placeholder="Main.NoMax" Minimum="0"
                                                SpinButtonPlacementMode="Hidden" ValidationMode="InvalidInputOverwritten" />
                                     <ComboBox Grid.Row="2" Grid.Column="2" x:Name="MaxUnit" SelectedIndex="2" MinWidth="80">
                                         <x:String>B</x:String><x:String>KB</x:String><x:String>MB</x:String><x:String>GB</x:String>
                                     </ComboBox>
 
-                                    <TextBlock Grid.Row="3" Text="Include" VerticalAlignment="Center" />
+                                    <TextBlock Grid.Row="3" local:Tr.Text="Main.Include" VerticalAlignment="Center" />
                                     <TextBox Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" x:Name="IncludeExtBox"
-                                             PlaceholderText="Extensions, e.g. jpg, png (empty = all)" />
-                                    <TextBlock Grid.Row="4" Text="Exclude" VerticalAlignment="Center" />
+                                             local:Tr.Placeholder="Main.IncludeHint" />
+                                    <TextBlock Grid.Row="4" local:Tr.Text="Main.Exclude" VerticalAlignment="Center" />
                                     <TextBox Grid.Row="4" Grid.Column="1" Grid.ColumnSpan="2" x:Name="ExcludeExtBox"
-                                             PlaceholderText="Extensions, e.g. tmp; log (empty = none)" />
+                                             local:Tr.Placeholder="Main.ExcludeHint" />
 
                                     <StackPanel Grid.Row="5" Grid.ColumnSpan="3" Orientation="Horizontal" Spacing="16">
-                                        <CheckBox x:Name="SkipHiddenBox" Content="Skip hidden files" IsChecked="True" />
-                                        <CheckBox x:Name="SkipSystemBox" Content="Skip system files" IsChecked="True" />
+                                        <CheckBox x:Name="SkipHiddenBox" local:Tr.Content="Main.SkipHidden" IsChecked="True" />
+                                        <CheckBox x:Name="SkipSystemBox" local:Tr.Content="Main.SkipSystem" IsChecked="True" />
                                     </StackPanel>
                                 </Grid>
                             </Border>
@@ -172,7 +205,7 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Button x:Name="StartButton" Content="Start scan" Style="{StaticResource AccentButtonStyle}"
+                        <Button x:Name="StartButton" local:Tr.Content="Main.Start" Style="{StaticResource AccentButtonStyle}"
                                 MinWidth="120" IsEnabled="False" Click="Start_Click" VerticalAlignment="Center" />
                         <StackPanel Grid.Column="1" x:Name="ProgressPanel" Visibility="Collapsed" Spacing="2" VerticalAlignment="Center">
                             <TextBlock x:Name="PhaseText" FontSize="12" />
@@ -181,13 +214,13 @@
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </StackPanel>
                         <TextBlock Grid.Column="1" x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <Button Grid.Column="2" x:Name="CancelButton" Content="Cancel" Visibility="Collapsed" Click="Cancel_Click" VerticalAlignment="Center" />
-                        <CheckBox Grid.Column="3" x:Name="MuteBox" Content="Mute sound" VerticalAlignment="Center" />
+                        <Button Grid.Column="2" x:Name="CancelButton" local:Tr.Content="Common.Cancel" Visibility="Collapsed" Click="Cancel_Click" VerticalAlignment="Center" />
+                        <CheckBox Grid.Column="3" x:Name="MuteBox" local:Tr.Content="Main.Mute" VerticalAlignment="Center" />
                     </Grid>
 
                     <SelectorBar Grid.Row="2" x:Name="ResultsTabs" SelectionChanged="ResultsTabs_SelectionChanged">
-                        <SelectorBarItem x:Name="DuplicatesTab" Text="Duplicates" IsSelected="True" />
-                        <SelectorBarItem x:Name="SkippedTab" Text="Skipped files" />
+                        <SelectorBarItem x:Name="DuplicatesTab" IsSelected="True" />
+                        <SelectorBarItem x:Name="SkippedTab" />
                     </SelectorBar>
 
                     <!-- Duplicates -->
@@ -206,9 +239,9 @@
                                     <ColumnDefinition Width="150" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Path" FontWeight="SemiBold" />
-                                <TextBlock Grid.Column="1" Text="Size" FontWeight="SemiBold" HorizontalAlignment="Right" />
-                                <TextBlock Grid.Column="2" Text="Modified date" FontWeight="SemiBold" />
+                                <TextBlock local:Tr.Text="Col.Path" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" local:Tr.Text="Col.Size" FontWeight="SemiBold" HorizontalAlignment="Right" />
+                                <TextBlock Grid.Column="2" local:Tr.Text="Col.Modified" FontWeight="SemiBold" />
                                 <TextBlock Grid.Column="3" x:Name="Sha1Header" Text="SHA-1" FontWeight="SemiBold" Width="310" />
                             </Grid>
                             <ListView Grid.Row="1" x:Name="ResultsList" SelectionMode="Extended" IsItemClickEnabled="False">
@@ -239,10 +272,10 @@
                                             </Grid.ColumnDefinitions>
                                             <Grid.ContextFlyout>
                                                 <MenuFlyout>
-                                                    <MenuFlyoutItem Text="Open containing folder" Tag="{x:Bind Path}" Click="OpenFolder_Click">
+                                                    <MenuFlyoutItem local:Tr.Text="Menu.OpenFolder" Tag="{x:Bind Path}" Click="OpenFolder_Click">
                                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE838;" /></MenuFlyoutItem.Icon>
                                                     </MenuFlyoutItem>
-                                                    <MenuFlyoutItem Text="Copy path" Tag="{x:Bind Path}" Click="CopyPath_Click">
+                                                    <MenuFlyoutItem local:Tr.Text="Menu.CopyPath" Tag="{x:Bind Path}" Click="CopyPath_Click">
                                                         <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8C8;" /></MenuFlyoutItem.Icon>
                                                     </MenuFlyoutItem>
                                                 </MenuFlyout>
@@ -259,8 +292,7 @@
                                 </ListView.ItemTemplate>
                             </ListView>
                             <TextBlock Grid.Row="1" x:Name="ResultsEmptyText" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                       Text="Choose sources and properties, then start a scan." />
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                         </Grid>
                     </Border>
 
@@ -278,8 +310,8 @@
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="360" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="Path" FontWeight="SemiBold" />
-                                <TextBlock Grid.Column="1" Text="Reason" FontWeight="SemiBold" />
+                                <TextBlock local:Tr.Text="Col.Path" FontWeight="SemiBold" />
+                                <TextBlock Grid.Column="1" local:Tr.Text="Col.Reason" FontWeight="SemiBold" />
                             </Grid>
                             <ListView Grid.Row="1" x:Name="SkippedList" SelectionMode="Extended">
                                 <ListView.ItemContainerStyle>
@@ -312,7 +344,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <TextBlock x:Name="SummaryText" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <Button Grid.Column="1" x:Name="MergeButton" Content="Merge files by group" IsEnabled="False"
+                        <Button Grid.Column="1" x:Name="MergeButton" local:Tr.Content="Merge.Title" IsEnabled="False"
                                 Style="{StaticResource AccentButtonStyle}" Click="Merge_Click" />
                     </Grid>
                 </Grid>
@@ -320,7 +352,7 @@
         </ContentControl>
 
         <!-- ================= Merge modal (overlay) ================= -->
-        <Grid x:Name="MergeOverlay" Visibility="Collapsed" Background="{ThemeResource SmokeFillColorDefaultBrush}">
+        <Grid Grid.Row="1" x:Name="MergeOverlay" Visibility="Collapsed" Background="{ThemeResource SmokeFillColorDefaultBrush}">
             <Border Margin="48" MaxWidth="1200" CornerRadius="8" BorderThickness="1"
                     BorderBrush="{ThemeResource SurfaceStrokeColorDefaultBrush}"
                     Background="{ThemeResource SolidBackgroundFillColorBaseBrush}">

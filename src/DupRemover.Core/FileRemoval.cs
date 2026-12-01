@@ -2,7 +2,7 @@ using DupRemover.Core.Native;
 
 namespace DupRemover.Core;
 
-public sealed record PermanentItem(string Path, long Size, string Reason);
+public sealed record PermanentItem(string Path, long Size, LocText Reason);
 
 public enum DeletionMethod { RecycleBin, Permanent }
 
@@ -39,9 +39,9 @@ public sealed class ShellFileRemover(IntPtr ownerWindow) : IFileRemover
                               | NativeMethods.FOF_NOERRORUI | NativeMethods.FOF_WANTNUKEWARNING),
         };
         int rc = NativeMethods.SHFileOperationW(ref op);
-        if (rc != 0) throw new IOException($"The Recycle Bin operation failed (code 0x{rc:X})");
-        if (op.fAnyOperationsAborted) throw new IOException("Sending to the Recycle Bin was cancelled");
-        if (File.Exists(path)) throw new IOException("The file is still there after sending it to the Recycle Bin");
+        if (rc != 0) throw new IOException(Loc.F("Bin.OpFailed", rc));
+        if (op.fAnyOperationsAborted) throw new IOException(Loc.T("Bin.OpCancelled"));
+        if (File.Exists(path)) throw new IOException(Loc.T("Bin.StillThere"));
     }
 
     public void DeletePermanently(string path) => File.Delete(path);

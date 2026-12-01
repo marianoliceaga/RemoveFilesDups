@@ -80,6 +80,16 @@ public sealed class FolderTree
         return changed;
     }
 
+    /// <summary>Renames the top-level nodes (special folders, drives) after a language change; checks are kept.</summary>
+    public void RefreshRootNames(IEnumerable<RootEntry> entries)
+    {
+        foreach (var e in entries)
+        {
+            var node = Roots.FirstOrDefault(r => r.Kind == e.Kind && r.FullPath.Equals(e.Path, StringComparison.OrdinalIgnoreCase));
+            if (node != null) node.Name = e.DisplayName;
+        }
+    }
+
     /// <summary>True while <see cref="Toggle"/> is updating states (binding write-backs are ignored then).</summary>
     public bool IsToggling { get; private set; }
 
@@ -171,6 +181,7 @@ public sealed class FolderTree
 public sealed class FolderNode : INotifyPropertyChanged
 {
     private readonly FolderTree _tree;
+    private string _name;
     private CheckState _state;
     private bool _isSource;
     private bool _hasUnrealizedChildren = true;
@@ -181,13 +192,17 @@ public sealed class FolderNode : INotifyPropertyChanged
         _tree = tree;
         Parent = parent;
         FullPath = path;
-        Name = name;
+        _name = name;
         Kind = kind;
     }
 
     public FolderNode? Parent { get; }
     public string FullPath { get; }
-    public string Name { get; }
+    public string Name
+    {
+        get => _name;
+        internal set { if (_name != value) { _name = value; OnPropertyChanged(); } }
+    }
     public NodeKind Kind { get; }
     public ObservableCollection<FolderNode> Children { get; } = [];
     public bool ChildrenLoaded { get; private set; }

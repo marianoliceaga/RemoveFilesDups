@@ -10,12 +10,12 @@ public sealed record RootEntry(string Path, string DisplayName, NodeKind Kind);
 /// <summary>The roots shown at the top level of the tree: pinned special folders, fixed drives, removable drives.</summary>
 public static class DriveCatalog
 {
-    private static readonly (string Name, Guid Id)[] KnownFolders =
+    private static readonly (string NameKey, Guid Id)[] KnownFolders =
     [
-        ("Desktop", new Guid("B4BFCC3A-DB2C-424C-B029-7FE99A87C641")),
-        ("Documents", new Guid("FDD39AD0-238F-46AF-ADB4-6C85480369C7")),
-        ("Downloads", new Guid("374DE290-123F-4565-9164-39C4925E467B")),
-        ("Pictures", new Guid("33E28130-4E1E-4676-835A-98395C3BC3BB")),
+        ("Folder.Desktop", new Guid("B4BFCC3A-DB2C-424C-B029-7FE99A87C641")),
+        ("Folder.Documents", new Guid("FDD39AD0-238F-46AF-ADB4-6C85480369C7")),
+        ("Folder.Downloads", new Guid("374DE290-123F-4565-9164-39C4925E467B")),
+        ("Folder.Pictures", new Guid("33E28130-4E1E-4676-835A-98395C3BC3BB")),
     ];
 
     /// <summary>Real locations of Desktop, Documents, Downloads, Pictures (follows OneDrive / folder redirection).</summary>
@@ -29,7 +29,7 @@ public static class DriveCatalog
             {
                 var path = Marshal.PtrToStringUni(p);
                 if (!string.IsNullOrEmpty(path) && Directory.Exists(path))
-                    list.Add(new RootEntry(PathUtil.Normalize(path), name, NodeKind.SpecialFolder));
+                    list.Add(new RootEntry(PathUtil.Normalize(path), Loc.T(name), NodeKind.SpecialFolder));
             }
             finally { Marshal.FreeCoTaskMem(p); }
         }
@@ -52,7 +52,7 @@ public static class DriveCatalog
                 bool isRemovable = d.DriveType == DriveType.Removable || IsExternalBus(letter);
                 string label;
                 try { label = d.VolumeLabel; } catch { label = ""; }
-                if (string.IsNullOrWhiteSpace(label)) label = isRemovable ? "Removable Disk" : "Local Disk";
+                if (string.IsNullOrWhiteSpace(label)) label = Loc.T(isRemovable ? "Drive.Removable" : "Drive.Local");
                 var entry = new RootEntry(d.Name, $"{label} ({letter})", isRemovable ? NodeKind.RemovableDrive : NodeKind.FixedDrive);
                 (isRemovable ? removable : fixedDrives).Add(entry);
             }

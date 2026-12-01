@@ -14,7 +14,7 @@ public class BaseMergerTests
 
     private sealed class Policy(Func<string, string?> f) : IRecycleBinPolicy
     {
-        public string? GetPermanentReason(string path, long size) => f(path);
+        public LocText? GetPermanentReason(string path, long size) => f(path) is string s ? LocText.Raw(s) : null;
     }
 
     private static (BaseMergePlan plan, BaseMergeReport report, FakeRemover remover) Merge(
@@ -182,12 +182,96 @@ public class BaseMergerTests
     }
 
     [Fact]
+    public void Nested_copies_inside_base_are_removed_and_base_copy_kept()
+    {
+        // (1) D:\Music\StateofGrace.mp3  (2) D:\Music\Music\StateofGrace.mp3  (3) D:\Music\Music\music\StateofGrace.mp3
+        using var t = new TempDir();
+        var b = t.Dir("Music");
+        var one = t.File(@"Music\StateofGrace.mp3", "song");
+        var two = t.File(@"Music\Music\StateofGrace.mp3", "song");
+        var three = t.File(@"Music\Music\music\StateofGrace.mp3", "song");
+        var nested = Path.Combine(b, "Music");
+
+        var (plan, report, remover) = Merge(b, [nested]);
+
+        Assert.All(plan.Items, i => Assert.Equal(BaseAction.DeleteRedundant, i.Action));
+        Assert.All(plan.Items, i => Assert.Equal(one, i.Target));     // matched against (1), never each other
+        Assert.Equal(new[] { two, three }.Order(), remover.Recycled.Order());
+        Assert.Equal("song", File.ReadAllText(one));
+        Assert.False(Directory.Exists(nested));
+        Assert.Empty(report.KeptFolders);
+    }
+
+    [Fact]
+    public void Nested_folder_new_files_move_up_one_level()
+    {
+        using var t = new TempDir();
+        var b = t.Dir("Music");
+        t.File(@"Music\Music\Album\new.mp3", "new");
+        var nested = Path.Combine(b, "Music");
+
+        Merge(b, [nested]);
+
+        Assert.Equal("new", File.ReadAllText(Path.Combine(b, @"Album\new.mp3")));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    [Fact]
+    public void Target_inside_the_merged_folder_drops_repeated_levels()
+    {
+        // D:\Music\Music\music\other.mp3 → D:\Music\music\other.mp3 is D:\Music\Music\other.mp3 (inside the
+        // folder being emptied), so the repeated level is dropped: D:\Music\other.mp3; a different file there → "(2)".
+        using var t = new TempDir();
+        var b = t.Dir("Music");
+        var nested = Path.Combine(b, "Music");
+        Assert.Equal(Path.Combine(b, "other.mp3"),
+            BaseMerger.TargetInBase(b, nested, Path.Combine(nested, @"music\other.mp3"), [nested]));
+
+        t.File(@"Music\other.mp3", "different");
+        t.File(@"Music\Music\music\other.mp3", "mine");
+        var (plan, _, _) = Merge(b, [nested]);
+
+        var item = Assert.Single(plan.Items);
+        Assert.Equal(Path.Combine(b, "other (2).mp3"), item.Target);
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(b, "other (2).mp3")));
+        Assert.Equal("different", File.ReadAllText(Path.Combine(b, "other.mp3")));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    [Fact]
+    public void Two_copies_only_inside_the_nested_folder_end_up_as_one_in_base()
+    {
+        using var t = new TempDir();
+        var b = t.Dir("Music");
+        t.File(@"Music\Music\a.mp3", "only here");
+        t.File(@"Music\Music\x\a.mp3", "only here");
+        var nested = Path.Combine(b, "Music");
+
+        var (_, report, remover) = Merge(b, [nested]);
+
+        Assert.Single(report.Moved);
+        Assert.Single(remover.Recycled);
+        Assert.Equal("only here", File.ReadAllText(Path.Combine(b, "a.mp3")));
+        Assert.False(Directory.Exists(nested));
+    }
+
+    [Fact]
+    public void Folders_inside_base_are_never_suggested()
+    {
+        using var t = new TempDir();
+        var b = t.Dir("Music");
+        var nested = t.Dir(@"Music\Music");
+        var groups = new List<IReadOnlyList<string>> { new[] { Path.Combine(b, "a.mp3"), Path.Combine(nested, "a.mp3") } };
+        Assert.Empty(BaseMerger.SuggestFolders(b, groups));
+    }
+
+    [Fact]
     public void Unsafe_folders_are_rejected()
     {
         using var t = new TempDir();
         var b = t.Dir(@"base\inner");
         b = Path.GetDirectoryName(b)!;
-        Assert.Contains("Inside BASE", BaseMerger.ValidateFolder(b, Path.Combine(b, "inner")));
+        Assert.Null(BaseMerger.ValidateFolder(b, Path.Combine(b, "inner")));   // inside BASE: allowed now
         Assert.Contains("Contains BASE", BaseMerger.ValidateFolder(b, t.Root));
         Assert.Contains("BASE folder", BaseMerger.ValidateFolder(b, b));
         Assert.Contains("drive root", BaseMerger.ValidateFolder(b, Path.GetPathRoot(b)!));
@@ -227,7 +311,7 @@ public class FileRemovalTests
     public void Long_path_is_never_recyclable()
     {
         var path = @"C:\" + new string('a', 300);
-        Assert.Contains("260", new RecycleBinInfo().GetPermanentReason(path, 1));
+        Assert.Contains("260", new RecycleBinInfo().GetPermanentReason(path, 1)?.ToString());
     }
 
     [Fact]
@@ -247,7 +331,7 @@ public class FileRemovalTests
         var v = new FileVerifier();
         Assert.Null(v.Verify(a, b, MatchProperties.Content, CancellationToken.None).Failure);
         File.WriteAllText(b, "diff");
-        Assert.Contains("SHA-1", v.Verify(a, b, MatchProperties.Content, CancellationToken.None).Failure);
-        Assert.Contains("same physical file", v.Verify(a, a, MatchProperties.Content, CancellationToken.None).Failure);
+        Assert.Contains("SHA-1", v.Verify(a, b, MatchProperties.Content, CancellationToken.None).Failure?.ToString());
+        Assert.Contains("same physical file", v.Verify(a, a, MatchProperties.Content, CancellationToken.None).Failure?.ToString());
     }
 }

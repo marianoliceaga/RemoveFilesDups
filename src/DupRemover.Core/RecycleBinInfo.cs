@@ -7,7 +7,7 @@ namespace DupRemover.Core;
 public interface IRecycleBinPolicy
 {
     /// <summary>Null when the file can be recycled; otherwise the reason it would be deleted permanently.</summary>
-    string? GetPermanentReason(string path, long size);
+    LocText? GetPermanentReason(string path, long size);
 }
 
 public sealed class RecycleBinInfo : IRecycleBinPolicy
@@ -15,15 +15,15 @@ public sealed class RecycleBinInfo : IRecycleBinPolicy
     private const int MaxPath = 260;
     private readonly Dictionary<string, VolumeInfo> _cache = new(StringComparer.OrdinalIgnoreCase);
 
-    private sealed record VolumeInfo(string? NoBinReason, long? MaxBytes);
+    private sealed record VolumeInfo(LocText? NoBinReason, long? MaxBytes);
 
-    public string? GetPermanentReason(string path, long size)
+    public LocText? GetPermanentReason(string path, long size)
     {
         if (path.Length >= MaxPath)
-            return "Path is longer than 260 characters; the Recycle Bin can't take it";
+            return Loc.Text("Bin.LongPath");
 
         var root = Path.GetPathRoot(path);
-        if (string.IsNullOrEmpty(root)) return "Unknown drive";
+        if (string.IsNullOrEmpty(root)) return Loc.Text("Bin.UnknownDrive");
         VolumeInfo vi;
         lock (_cache)
         {
@@ -32,7 +32,7 @@ public sealed class RecycleBinInfo : IRecycleBinPolicy
         }
         if (vi.NoBinReason != null) return vi.NoBinReason;
         if (vi.MaxBytes is long max && size > max)
-            return "File is larger than the Recycle Bin's maximum size on this drive";
+            return Loc.Text("Bin.TooLarge");
         return null;
     }
 
@@ -43,16 +43,16 @@ public sealed class RecycleBinInfo : IRecycleBinPolicy
         {
             var d = new DriveInfo(root);
             if (d.DriveType == DriveType.Removable)
-                return new VolumeInfo($"Drive {letter} is removable and has no Recycle Bin", null);
+                return new VolumeInfo(Loc.Text("Bin.Removable", letter), null);
             if (d.DriveType != DriveType.Fixed)
-                return new VolumeInfo($"Drive {letter} has no Recycle Bin", null);
+                return new VolumeInfo(Loc.Text("Bin.NoBin", letter), null);
             var fs = d.DriveFormat;
             if (fs.StartsWith("FAT", StringComparison.OrdinalIgnoreCase) || fs.Equals("exFAT", StringComparison.OrdinalIgnoreCase))
-                return new VolumeInfo($"Drive {letter} uses {fs}, treated as having no Recycle Bin", null);
+                return new VolumeInfo(Loc.Text("Bin.Fat", letter, fs), null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            return new VolumeInfo($"Drive {letter} can't be inspected: {e.Message}", null);
+            return new VolumeInfo(Loc.Text("Bin.CantInspect", letter, e.Message), null);
         }
 
         long? maxBytes = null;
@@ -69,7 +69,7 @@ public sealed class RecycleBinInfo : IRecycleBinPolicy
                 if (key != null)
                 {
                     if (key.GetValue("NukeOnDelete") is int nuke && nuke != 0)
-                        return new VolumeInfo($"The Recycle Bin is turned off for drive {letter}", null);
+                        return new VolumeInfo(Loc.Text("Bin.TurnedOff", letter), null);
                     if (key.GetValue("MaxCapacity") is int mb && mb > 0)
                         maxBytes = (long)mb * 1024 * 1024;
                 }

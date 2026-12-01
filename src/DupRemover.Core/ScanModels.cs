@@ -73,7 +73,11 @@ public sealed class FileRecord
     public FileRecord WithPath(string newPath) => new(newPath, Size, LastWriteUtc, SourceIndex) { Sha1 = Sha1 };
 }
 
-public sealed record SkippedItem(string Path, string Reason);
+/// <param name="Why">Translated when shown, so it follows language changes.</param>
+public sealed record SkippedItem(string Path, LocText Why)
+{
+    public string Reason => Why.ToString();
+}
 
 public sealed class DuplicateGroup
 {

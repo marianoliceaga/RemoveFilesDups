@@ -50,17 +50,16 @@ public static class FileProbe
         new(new Win32Exception(code).Message, unchecked((int)0x80070000 | code));
 
     /// <summary>A short human reason for a failed read/open.</summary>
-    public static string DescribeReadError(Exception e)
+    public static LocText DescribeReadError(Exception e)
     {
         const int SharingViolation = unchecked((int)0x80070020);
         const int LockViolation = unchecked((int)0x80070021);
         return e switch
         {
-            UnauthorizedAccessException => "Can't be read: access denied",
-            FileNotFoundException or DirectoryNotFoundException => "Can't be read: the file no longer exists",
-            IOException io when io.HResult == SharingViolation || io.HResult == LockViolation =>
-                "Can't be read: locked by another process",
-            _ => "Can't be read: " + e.Message,
+            UnauthorizedAccessException => Loc.Text("Read.Denied"),
+            FileNotFoundException or DirectoryNotFoundException => Loc.Text("Read.Gone"),
+            IOException io when io.HResult == SharingViolation || io.HResult == LockViolation => Loc.Text("Read.Locked"),
+            _ => Loc.Text("Read.Error", e.Message),
         };
     }
 }

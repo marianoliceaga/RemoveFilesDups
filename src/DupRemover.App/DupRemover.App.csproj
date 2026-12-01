@@ -8,6 +8,8 @@
     <AssemblyName>DupRemover</AssemblyName>
     <Product>Duplicate File Remover</Product>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Exe icon (Explorer, taskbar, desktop shortcut). Regenerate with tools\make-icon.ps1. -->
+    <ApplicationIcon>Assets\DupRemover.ico</ApplicationIcon>
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -21,6 +23,12 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Window / title-bar icon, loaded at run time. -->
+    <Content Include="Assets\DupRemover.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\AppIcon.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

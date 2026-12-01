@@ -40,7 +40,7 @@ public sealed class Scanner
             try
             {
                 var id = FileProbe.GetIdentity(f.Path);
-                if (id.LinkCount > 1) Skip(new SkippedItem(f.Path, $"Has {id.LinkCount} hard links"));
+                if (id.LinkCount > 1) Skip(new SkippedItem(f.Path, Loc.Text("Skip.HardLinks", id.LinkCount)));
                 else keep[i] = true;
             }
             catch (Exception e) { Skip(new SkippedItem(f.Path, FileProbe.DescribeReadError(e))); }
@@ -75,7 +75,7 @@ public sealed class Scanner
 
         if (!Directory.Exists(src.Root))
         {
-            skip(new SkippedItem(src.Root, "Folder can't be read: it no longer exists"));
+            skip(new SkippedItem(src.Root, Loc.Text("Skip.FolderGone")));
             return;
         }
 
@@ -97,7 +97,7 @@ public sealed class Scanner
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 skip(new SkippedItem(dir, e is UnauthorizedAccessException
-                    ? "Folder can't be read: access denied" : "Folder can't be read: " + e.Message));
+                    ? Loc.Text("Skip.FolderDenied") : Loc.Text("Skip.FolderError", e.Message)));
                 continue;
             }
 
@@ -110,8 +110,8 @@ public sealed class Scanner
                     if (isReparse)
                     {
                         var kind = FileProbe.GetReparseKind(e.Path);
-                        if (kind == ReparseKind.SymbolicLink) { skip(new SkippedItem(e.Path, "Symbolic link to a folder (not followed)")); continue; }
-                        if (kind == ReparseKind.JunctionOrMountPoint) { skip(new SkippedItem(e.Path, "Junction or mount point (not followed)")); continue; }
+                        if (kind == ReparseKind.SymbolicLink) { skip(new SkippedItem(e.Path, Loc.Text("Skip.FolderSymlink"))); continue; }
+                        if (kind == ReparseKind.JunctionOrMountPoint) { skip(new SkippedItem(e.Path, Loc.Text("Skip.Junction"))); continue; }
                     }
                     if (FolderLister.AlwaysSkipped.Contains(e.Name)) continue;
                     if (sourceRoots.Contains(e.Path)) continue;   // nested source: its files belong only to it
@@ -122,7 +122,7 @@ public sealed class Scanner
 
                 if (isReparse && FileProbe.GetReparseKind(e.Path) is ReparseKind.SymbolicLink or ReparseKind.JunctionOrMountPoint)
                 {
-                    skip(new SkippedItem(e.Path, "Symbolic link (not followed)"));
+                    skip(new SkippedItem(e.Path, Loc.Text("Skip.FileSymlink")));
                     continue;
                 }
                 if (filters.SkipHidden && (e.Attr & FileAttributes.Hidden) != 0) continue;
@@ -131,7 +131,7 @@ public sealed class Scanner
                 if (!filters.PassesExtension(Path.GetExtension(e.Name).ToLowerInvariant())) continue;
                 if (FileProbe.IsCloudOnly(e.Attr))
                 {
-                    skip(new SkippedItem(e.Path, "Cloud-only file (not downloaded)"));
+                    skip(new SkippedItem(e.Path, Loc.Text("Skip.CloudOnly")));
                     continue;
                 }
                 output.Add(new FileRecord(e.Path, e.Length, e.LastWriteUtc, sourceIndex));

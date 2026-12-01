@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using DupRemover.Core;
+using Microsoft.UI;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
@@ -22,15 +24,23 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _progressTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer _driveTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private bool _drivePollBusy;
+    private bool _shortcutOffered;
+
+    // Texts that depend on what happened (re-evaluated when the language changes).
+    private Func<string> _statusText = () => "";
+    private Func<string> _emptyText = () => Loc.T("Main.EmptyStart");
 
     public FolderTree Tree => _tree;
+
+    public static string IconPath => System.IO.Path.Combine(AppContext.BaseDirectory, "Assets", "DupRemover.ico");
 
     public MainWindow()
     {
         InitializeComponent();
-        Title = "Duplicate File Remover";
+        Title = Loc.T("App.Title");
         AppWindow.Resize(new Windows.Graphics.SizeInt32(1500, 950));
         SystemBackdrop = new MicaBackdrop();
+        SetUpTitleBar();
 
         _tree.Post = a => DispatcherQueue.TryEnqueue(() => a());
         foreach (var r in DriveCatalog.GetSpecialFolders()) _tree.AddRoot(r);
@@ -39,13 +49,142 @@ public sealed partial class MainWindow : Window
 
         MergeViewControl.CancelRequested += (_, _) => CloseMerge();
         MergeViewControl.MergeRequested += async (_, r) => await RunBaseMergeAsync(r);
+        MergeViewControl.PreviewRequested += async (_, r) => await RunBasePreviewAsync(r);
 
         _progressTimer.Tick += (_, _) => UpdateProgress();
         _driveTimer.Tick += async (_, _) => await PollDrivesAsync();
         _driveTimer.Start();
 
+        Loc.LanguageChanged += Loc_LanguageChanged;
+        Closed += (_, _) => Loc.LanguageChanged -= Loc_LanguageChanged;
+        RootGrid.Loaded += RootGrid_Loaded;
+
         ShowResults([], [], MatchProperties.None, initial: true);
         RefreshSources();
+        UpdateLanguageButtons();
+    }
+
+    // ---------------------------------------------------------------- title bar, icon, language
+
+    private void SetUpTitleBar()
+    {
+        try { AppWindow.SetIcon(IconPath); } catch { /* icon file missing: keep the default */ }
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(AppTitleBar);
+        var tb = AppWindow.TitleBar;
+        tb.PreferredHeightOption = TitleBarHeightOption.Tall;
+        tb.ButtonBackgroundColor = Colors.Transparent;
+        tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+        AppWindow.Changed += (_, _) => UpdateTitleBarInsets();
+        RootGrid.Loaded += (_, _) => UpdateTitleBarInsets();
+    }
+
+    /// <summary>Keeps the language button clear of the minimize / maximize / close buttons.</summary>
+    private void UpdateTitleBarInsets()
+    {
+        var scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        if (scale <= 0) scale = 1.0;
+        RightInsetColumn.Width = new GridLength(AppWindow.TitleBar.RightInset / scale);
+        LeftInsetColumn.Width = new GridLength(AppWindow.TitleBar.LeftInset / scale);
+    }
+
+    private void LangEnglish_Click(object sender, RoutedEventArgs e) => SetAppLanguage(AppLanguage.English);
+    private void LangSpanish_Click(object sender, RoutedEventArgs e) => SetAppLanguage(AppLanguage.Spanish);
+
+    private void SetAppLanguage(AppLanguage language)
+    {
+        if (Loc.Language != language)
+        {
+            Loc.SetLanguage(language);          // raises LanguageChanged → ApplyLanguage
+            App.Settings.Language = Loc.Code(language);
+            App.Settings.Save();                // if the folder isn't writable, the choice lasts for this run only
+        }
+        UpdateLanguageButtons();
+    }
+
+    private void UpdateLanguageButtons()
+    {
+        LangEnglish.IsChecked = Loc.Language == AppLanguage.English;
+        LangSpanish.IsChecked = Loc.Language == AppLanguage.Spanish;
+    }
+
+    private void Loc_LanguageChanged(object? sender, EventArgs e) => ApplyLanguage();
+
+    /// <summary>Re-applies every text after the language changed (scan results and the merge screen included).</summary>
+    private void ApplyLanguage()
+    {
+        Title = Loc.T("App.Title");
+        Tr.ApplyAll();
+        UpdateLanguageButtons();
+        _tree.RefreshRootNames([.. DriveCatalog.GetSpecialFolders(), .. DriveCatalog.GetDrives()]);
+        RefreshSources();
+
+        foreach (var g in _groups) g.RefreshHeader();
+        ResultsList.ItemsSource = new CollectionViewSource { IsSourceGrouped = true, Source = _groups }.View;
+        SkippedList.ItemsSource = null;
+        SkippedList.ItemsSource = _skipped;
+        ResultsEmptyText.Text = _emptyText();
+        StatusText.Text = _statusText();
+        if (_scanning && _scanCts?.IsCancellationRequested == true) PhaseText.Text = Loc.T("Scan.Cancelling");
+        else UpdateProgress();
+        RefreshResultCounts();
+        MergeViewControl.ApplyLanguage();
+    }
+
+    // ---------------------------------------------------------------- desktop shortcut (asked on start-up)
+
+    private async void RootGrid_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_shortcutOffered) return;
+        _shortcutOffered = true;
+        await Task.Delay(300);   // let the window finish its first layout
+        try { await OfferDesktopShortcutAsync(); }
+        catch (Exception ex) { Debug.WriteLine("Desktop shortcut offer failed: " + ex); }   // never block start-up over it
+    }
+
+    /// <summary>Asks whether to put a shortcut to this exe on the desktop, until the user says Yes or ticks "Don't ask again".</summary>
+    private async Task OfferDesktopShortcutAsync()
+    {
+        if (App.Settings.ShortcutDontAsk) return;
+        var exe = Environment.ProcessPath;
+        if (string.IsNullOrEmpty(exe)) return;
+        string? existing = await Task.Run(() => Shortcut.FindShortcutTo(exe, Shortcut.DesktopFolders()));
+        if (existing != null) return;   // there's already one pointing to this exe
+
+        var dontAsk = new CheckBox { Content = Loc.T("Shortcut.DontAsk") };
+        var panel = new StackPanel { Spacing = 10 };
+        panel.Children.Add(new TextBlock { Text = Loc.T("Shortcut.Question"), TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock
+        {
+            Text = Loc.F("Shortcut.PointsTo", exe), TextWrapping = TextWrapping.Wrap, FontSize = 12, IsTextSelectionEnabled = true,
+            Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
+        });
+        panel.Children.Add(dontAsk);
+        var dlg = NewDialog(Loc.T("Shortcut.Title"), panel);
+        dlg.PrimaryButtonText = Loc.T("Shortcut.Create");
+        dlg.CloseButtonText = Loc.T("Shortcut.NotNow");
+        dlg.DefaultButton = ContentDialogButton.Primary;
+        var answer = await dlg.ShowAsync();
+
+        if (answer == ContentDialogResult.Primary)
+        {
+            try
+            {
+                string name = Loc.T("App.Title"), description = Loc.T("Shortcut.Description");
+                await Task.Run(() => Shortcut.CreateOnDesktop(exe, name, description));
+                App.Settings.ShortcutDontAsk = true;
+                App.Settings.Save();
+            }
+            catch (Exception ex)
+            {
+                await ShowMessageAsync(Loc.T("Shortcut.Failed"), ex.Message);
+            }
+        }
+        else if (dontAsk.IsChecked == true)
+        {
+            App.Settings.ShortcutDontAsk = true;
+            App.Settings.Save();
+        }
     }
 
     // ---------------------------------------------------------------- tree / sources
@@ -71,10 +210,10 @@ public sealed partial class MainWindow : Window
     private void RefreshSources()
     {
         var sources = _tree.GetSources();
-        SourcesHeader.Text = $"Sources ({sources.Count})";
+        SourcesHeader.Text = Loc.F("Main.Sources", sources.Count);
         SourcesList.ItemsSource = sources.Select(s => s.Exclusions.Count == 0
             ? s.Root
-            : $"{s.Root}   ({s.Exclusions.Count} excluded)").ToList();
+            : Loc.F("Main.SourceExcluded", s.Root, s.Exclusions.Count)).ToList();
         UpdateCommandStates();
     }
 
@@ -110,7 +249,7 @@ public sealed partial class MainWindow : Window
         long? maxBytes = double.IsNaN(MaxSizeBox.Value) ? null : (long)Math.Round(MaxSizeBox.Value * UnitMultiplier(MaxUnit));
         if (maxBytes is long mx && mx < minBytes)
         {
-            error = "Max size is smaller than min size.";
+            error = Loc.T("Scan.MaxBelowMin");
             return null;
         }
         return new ScanOptions
@@ -130,12 +269,15 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    private void SetStatus(Func<string> text) { _statusText = text; StatusText.Text = text(); }
+    private void SetEmpty(Func<string> text) { _emptyText = text; ResultsEmptyText.Text = text(); }
+
     private async void Start_Click(object sender, RoutedEventArgs e)
     {
         var options = BuildOptions(out var error);
         if (options == null)
         {
-            await ShowMessageAsync("Can't start the scan", error!);
+            await ShowMessageAsync(Loc.T("Scan.CantStart"), error!);
             return;
         }
 
@@ -143,11 +285,11 @@ public sealed partial class MainWindow : Window
         _scanning = true;
         _scanCts = new CancellationTokenSource();
         _progress = new ScanProgress();
-        StatusText.Text = "";
+        SetStatus(() => "");
         ProgressPanel.Visibility = Visibility.Visible;
         CancelButton.Visibility = Visibility.Visible;
         CancelButton.IsEnabled = true;
-        ResultsEmptyText.Text = "Scanning…";
+        SetEmpty(() => Loc.T("Scan.Scanning"));
         UpdateCommandStates();
         _progressTimer.Start();
 
@@ -184,16 +326,17 @@ public sealed partial class MainWindow : Window
         {
             case ScanOutcome.Completed:
                 ShowResults(result!.Groups, result.Skipped, result.Properties, initial: false);
-                StatusText.Text = $"Scan completed. {result.FilesCompared:N0} files compared.";
+                int compared = result.FilesCompared;
+                SetStatus(() => Loc.F("Scan.Completed", compared));
                 break;
             case ScanOutcome.Cancelled:
-                ResultsEmptyText.Text = "The scan was cancelled. No results are shown.";
-                StatusText.Text = "Scan cancelled.";
+                SetEmpty(() => Loc.T("Scan.CancelledEmpty"));
+                SetStatus(() => Loc.T("Scan.Cancelled"));
                 break;
             default:
-                ResultsEmptyText.Text = "The scan stopped because of an error. No results are shown.";
-                StatusText.Text = "Scan stopped by an error.";
-                await ShowMessageAsync("The scan stopped because of an error", failure ?? "Unknown error");
+                SetEmpty(() => Loc.T("Scan.FailedEmpty"));
+                SetStatus(() => Loc.T("Scan.Failed"));
+                await ShowMessageAsync(Loc.T("Scan.FailedTitle"), failure ?? Loc.T("Common.UnknownError"));
                 break;
         }
         UpdateCommandStates();
@@ -207,7 +350,7 @@ public sealed partial class MainWindow : Window
     {
         _scanCts?.Cancel();
         CancelButton.IsEnabled = false;
-        PhaseText.Text = "Cancelling…";
+        PhaseText.Text = Loc.T("Scan.Cancelling");
     }
 
     private void UpdateProgress()
@@ -218,21 +361,21 @@ public sealed partial class MainWindow : Window
         {
             case ScanPhase.Listing:
                 ScanProgressBar.IsIndeterminate = true;
-                PhaseText.Text = $"Listing files… {p.FilesFound:N0} found";
+                PhaseText.Text = Loc.F("Scan.Listing", p.FilesFound);
                 break;
             case ScanPhase.CheckingFiles:
                 ScanProgressBar.IsIndeterminate = false;
                 ScanProgressBar.Value = p.Total == 0 ? 0 : 100.0 * p.Processed / p.Total;
-                PhaseText.Text = $"Checking files… {p.Processed:N0} of {p.Total:N0}";
+                PhaseText.Text = Loc.F("Scan.Checking", p.Processed, p.Total);
                 break;
             case ScanPhase.Hashing:
                 ScanProgressBar.IsIndeterminate = false;
                 ScanProgressBar.Value = p.Total == 0 ? 0 : 100.0 * p.Processed / p.Total;
-                PhaseText.Text = $"Computing SHA-1… {SizeFormat.Format(p.Processed)} of {SizeFormat.Format(p.Total)}";
+                PhaseText.Text = Loc.F("Scan.Hashing", SizeFormat.Format(p.Processed), SizeFormat.Format(p.Total));
                 break;
             default:
                 ScanProgressBar.IsIndeterminate = true;
-                PhaseText.Text = "Grouping duplicates…";
+                PhaseText.Text = Loc.T("Scan.Grouping");
                 break;
         }
         CurrentPathText.Text = p.CurrentPath;
@@ -248,20 +391,18 @@ public sealed partial class MainWindow : Window
         _skipped = skipped;
         SkippedList.ItemsSource = _skipped;
         Sha1Header.Visibility = props.HasFlag(MatchProperties.Content) ? Visibility.Visible : Visibility.Collapsed;
-        if (!initial) ResultsEmptyText.Text = "No duplicate files were found.";
-        else ResultsEmptyText.Text = "Choose sources and properties, then start a scan.";
+        SetEmpty(initial ? () => Loc.T("Main.EmptyStart") : () => Loc.T("Main.NoDuplicates"));
         RefreshResultCounts();
     }
 
     private void RefreshResultCounts()
     {
         ResultsEmptyText.Visibility = _groups.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        DuplicatesTab.Text = $"Duplicates ({_groups.Count:N0})";
-        SkippedTab.Text = $"Skipped files ({_skipped.Count:N0})";
+        DuplicatesTab.Text = Loc.F("Main.DuplicatesTab", _groups.Count);
+        SkippedTab.Text = Loc.F("Main.SkippedTab", _skipped.Count);
         int files = _groups.Sum(g => g.Count);
         long wasted = _groups.Sum(g => g.Group.WastedSize);
-        SummaryText.Text = _groups.Count == 0 ? "" :
-            $"{_groups.Count:N0} groups  ·  {files:N0} files  ·  {SizeFormat.Format(wasted)} reclaimable";
+        SummaryText.Text = _groups.Count == 0 ? "" : Loc.F("Main.Summary", _groups.Count, files, SizeFormat.Format(wasted));
         UpdateCommandStates();
     }
 
@@ -276,7 +417,7 @@ public sealed partial class MainWindow : Window
     {
         if ((sender as FrameworkElement)?.Tag is not string path) return;
         try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true }); }
-        catch (Exception ex) { _ = ShowMessageAsync("Can't open the folder", ex.Message); }
+        catch (Exception ex) { _ = ShowMessageAsync(Loc.T("Main.CantOpenFolder"), ex.Message); }
     }
 
     private void CopyPath_Click(object sender, RoutedEventArgs e)
@@ -309,25 +450,20 @@ public sealed partial class MainWindow : Window
         var writeError = AppFolder.CheckWritable();
         if (writeError != null)
         {
-            await ShowMessageAsync("Merge blocked: the app's folder isn't writable",
-                $"Before changing anything, the app writes a log of every moved, deleted and skipped file to its own folder:\n\n{AppFolder.Path}\n\n" +
-                $"That folder can't be written to ({writeError}). Move the app to a folder you can write to, or give your account write access to it, then try again.");
+            await ShowMessageAsync(Loc.T("Merge.BlockedTitle"), Loc.F("Merge.BlockedText", AppFolder.Path, writeError));
             return;
         }
 
         var merger = new BaseMerger(new ShellFileRemover(WinRT.Interop.WindowNative.GetWindowHandle(this)), new RecycleBinInfo());
 
-        // Check every file of the other folders against BASE (SHA-1).
-        var plan = await RunWithProgressAsync("Comparing the folders with BASE…",
-            (progress, ct) => merger.Analyze(request.Base, request.Folders, request.SkippedFiles, progress, ct),
-            "Couldn't compare the folders with BASE", null);
+        // Check every file of the other folders against BASE (SHA-1), unless a still-valid Preview already did.
+        // (Execute re-checks every file right before moving or deleting it, so a slightly old preview is safe.)
+        var plan = request.Preview ?? await AnalyzeForBaseAsync(merger, request);
         if (plan == null) return;   // cancelled or failed
 
         if (plan.Count(BaseAction.DeleteRedundant) == 0 && plan.Count(BaseAction.MoveIn) == 0)
         {
-            await ShowMessageAsync("Nothing to do", plan.Items.Count == 0
-                ? "The selected folders have no files."
-                : "None of the files in the selected folders can be handled; they're all left in place.");
+            await ShowMessageAsync(Loc.T("Merge.NothingTitle"), Loc.T(plan.Items.Count == 0 ? "Merge.NoFiles" : "Merge.AllLeft"));
             return;
         }
 
@@ -343,9 +479,9 @@ public sealed partial class MainWindow : Window
         }
 
         var logPath = AppFolder.NewLogPath();
-        var report = await RunWithProgressAsync("Merging into BASE…",
+        var report = await RunWithProgressAsync(Loc.T("Merge.Running"),
             (progress, ct) => merger.Execute(plan, approvedPermanent, logPath, progress, ct),
-            "The merge stopped because of an error", logPath);
+            Loc.T("Merge.FailedTitle"), logPath);
         if (report == null) return;
 
         // Update results in place: moved files get their BASE path, deleted copies go, single-file groups go.
@@ -361,18 +497,15 @@ public sealed partial class MainWindow : Window
         else CloseMerge();
 
         int recycled = report.Deleted.Count(d => d.Method == DeletionMethod.RecycleBin);
-        var text = $"Moved into BASE: {report.Moved.Count:N0}\n" +
-                   $"Deleted (already in BASE): {report.Deleted.Count:N0}  ({recycled:N0} to the Recycle Bin, {report.Deleted.Count - recycled:N0} permanently)\n" +
-                   $"Left in place: {report.Skipped.Count:N0}\n" +
-                   $"Failed: {report.Failed.Count:N0}\n" +
-                   $"Folders removed: {report.RemovedFolders.Count:N0}\n";
+        var text = Loc.F("Merge.Summary", report.Moved.Count, report.Deleted.Count, recycled, report.Deleted.Count - recycled,
+                         report.Skipped.Count, report.Failed.Count, report.RemovedFolders.Count) + "\n";
         if (report.KeptFolders.Count > 0)
-            text += "\nFolders kept because they aren't empty:\n" + string.Join("\n", report.KeptFolders.Select(k => $"  {k.Path}  ({k.Reason})")) + "\n";
-        text += $"\nLog: {report.LogPath}";
-        if (report.Cancelled) text = "The merge was cancelled. Files already moved or deleted stay that way.\n\n" + text;
-        var done = NewDialog(report.Cancelled ? "Merge cancelled" : "Merge finished", text);
-        done.PrimaryButtonText = "Open log";
-        done.CloseButtonText = "OK";
+            text += "\n" + Loc.T("Merge.KeptFolders") + "\n" + string.Join("\n", report.KeptFolders.Select(k => $"  {k.Path}  ({k.Reason})")) + "\n";
+        text += "\n" + Loc.F("Common.Log", report.LogPath);
+        if (report.Cancelled) text = Loc.T("Merge.CancelledNote") + "\n\n" + text;
+        var done = NewDialog(Loc.T(report.Cancelled ? "Merge.CancelledTitle" : "Merge.FinishedTitle"), text);
+        done.PrimaryButtonText = Loc.T("Merge.OpenLog");
+        done.CloseButtonText = Loc.T("Common.OK");
         done.DefaultButton = ContentDialogButton.Close;
         if (await done.ShowAsync() == ContentDialogResult.Primary)
         {
@@ -380,26 +513,41 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private Task<BaseMergePlan?> AnalyzeForBaseAsync(BaseMerger merger, BaseMergeRequest request) =>
+        RunWithProgressAsync(Loc.T("Merge.Comparing"),
+            (progress, ct) => merger.Analyze(request.Base, request.Folders, request.SkippedFiles, progress, ct),
+            Loc.T("Merge.CompareFailed"), null);
+
+    /// <summary>Preview button: compare with BASE without changing anything, then show the counts in the diagram.</summary>
+    private async Task RunBasePreviewAsync(BaseMergeRequest request)
+    {
+        var merger = new BaseMerger(new ShellFileRemover(WinRT.Interop.WindowNative.GetWindowHandle(this)), new RecycleBinInfo());
+        var plan = await AnalyzeForBaseAsync(merger, request);
+        if (plan != null) MergeViewControl.SetPreview(plan);
+    }
+
     private async Task<bool> ConfirmBaseMergeAsync(BaseMergePlan plan)
     {
+        var strong = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"];
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Text = $"BASE (kept as is):  {plan.Base}\n\nFolders merged into BASE, then deleted once empty:\n" +
+            Text = Loc.F("Confirm.Base", plan.Base) + "\n\n" + Loc.T("Confirm.Folders") + "\n" +
                    string.Join("\n", plan.Folders.Select(f => "  " + f)),
         });
         panel.Children.Add(new TextBlock
         {
-            Text = $"Already in BASE, deleted from the other folders: {plan.Count(BaseAction.DeleteRedundant):N0}  ({SizeFormat.Format(plan.Bytes(BaseAction.DeleteRedundant))})\n" +
-                   $"Not in BASE yet, moved into BASE: {plan.Count(BaseAction.MoveIn):N0}  ({SizeFormat.Format(plan.Bytes(BaseAction.MoveIn))})" +
-                   (plan.RenamedCount > 0 ? $"\n    of which renamed \"name (2)\" because a different file has the name: {plan.RenamedCount:N0}" : "") +
-                   $"\nLeft in place (their folders are kept): {plan.Count(BaseAction.Skip):N0}",
+            TextWrapping = TextWrapping.Wrap,
+            Text = Loc.F("Confirm.Delete", plan.Count(BaseAction.DeleteRedundant), SizeFormat.Format(plan.Bytes(BaseAction.DeleteRedundant))) + "\n" +
+                   Loc.F("Confirm.Move", plan.Count(BaseAction.MoveIn), SizeFormat.Format(plan.Bytes(BaseAction.MoveIn))) +
+                   (plan.RenamedCount > 0 ? "\n" + Loc.F("Confirm.RenamedCount", plan.RenamedCount) : "") +
+                   "\n" + Loc.F("Confirm.Left", plan.Count(BaseAction.Skip)),
         });
         var renamed = plan.Items.Where(i => i.Action == BaseAction.MoveIn && i.Renamed).ToList();
         if (renamed.Count > 0)
         {
-            panel.Children.Add(new TextBlock { Text = "Renamed when moved into BASE:", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            panel.Children.Add(new TextBlock { Text = Loc.T("Confirm.RenamedList"), Style = strong });
             panel.Children.Add(new ListView
             {
                 MaxHeight = 140, SelectionMode = ListViewSelectionMode.None,
@@ -409,7 +557,7 @@ public sealed partial class MainWindow : Window
         var left = plan.Items.Where(i => i.Action == BaseAction.Skip).ToList();
         if (left.Count > 0)
         {
-            panel.Children.Add(new TextBlock { Text = "Left in place:", Style = (Style)Application.Current.Resources["BodyStrongTextBlockStyle"] });
+            panel.Children.Add(new TextBlock { Text = Loc.T("Confirm.LeftList"), Style = strong });
             panel.Children.Add(new ListView
             {
                 MaxHeight = 140, SelectionMode = ListViewSelectionMode.None,
@@ -421,19 +569,19 @@ public sealed partial class MainWindow : Window
             panel.Children.Add(new InfoBar
             {
                 IsOpen = true, IsClosable = false, Severity = InfoBarSeverity.Warning,
-                Title = $"{plan.Permanent.Count:N0} file(s) can't go to the Recycle Bin",
-                Message = "They would be deleted permanently. You'll be asked to confirm that separately.",
+                Title = Loc.F("Confirm.PermanentTitle", plan.Permanent.Count),
+                Message = Loc.T("Confirm.PermanentText"),
             });
         }
         panel.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
             Foreground = (Brush)Application.Current.Resources["TextFillColorSecondaryBrush"],
-            Text = "Nothing in BASE is deleted or overwritten. Each file is re-checked (SHA-1) right before it is deleted. Moves to another drive copy the file, verify the copy's SHA-1, then remove the original.",
+            Text = Loc.T("Confirm.Safety"),
         });
-        var dlg = NewDialog("Merge into BASE?", new ScrollViewer { Content = panel, MaxHeight = 540 });
-        dlg.PrimaryButtonText = "Merge";
-        dlg.CloseButtonText = "Cancel";
+        var dlg = NewDialog(Loc.T("Confirm.Title"), new ScrollViewer { Content = panel, MaxHeight = 540 });
+        dlg.PrimaryButtonText = Loc.T("Confirm.Merge");
+        dlg.CloseButtonText = Loc.T("Common.Cancel");
         dlg.DefaultButton = ContentDialogButton.Close;
         return await dlg.ShowAsync() == ContentDialogResult.Primary;
     }
@@ -444,16 +592,15 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(new TextBlock
         {
             TextWrapping = TextWrapping.Wrap,
-            Text = $"{items.Count:N0} file(s) ({SizeFormat.Format(items.Sum(i => i.Size))}) are on a drive without a Recycle Bin, or can't be recycled. " +
-                   "Deleting them is permanent: they can't be restored from the Recycle Bin. Their content is already in BASE.",
+            Text = Loc.F("Permanent.Text", items.Count, SizeFormat.Format(items.Sum(i => i.Size))),
         });
         var list = new ListView { MaxHeight = 220, SelectionMode = ListViewSelectionMode.None };
         list.ItemsSource = items.Select(i => $"{i.Path}  —  {i.Reason}").ToList();
         panel.Children.Add(list);
-        var dlg = NewDialog("Delete these files permanently?", panel);
-        dlg.PrimaryButtonText = "Delete permanently";
-        dlg.SecondaryButtonText = "Skip these files";
-        dlg.CloseButtonText = "Cancel merge";
+        var dlg = NewDialog(Loc.T("Permanent.Title"), panel);
+        dlg.PrimaryButtonText = Loc.T("Permanent.Delete");
+        dlg.SecondaryButtonText = Loc.T("Permanent.Skip");
+        dlg.CloseButtonText = Loc.T("Permanent.CancelMerge");
         dlg.DefaultButton = ContentDialogButton.Close;
         return await dlg.ShowAsync();
     }
@@ -471,7 +618,7 @@ public sealed partial class MainWindow : Window
         var pathText = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis, FontSize = 12 };
         var countText = new TextBlock();
         var dlg = NewDialog(title, new StackPanel { Spacing = 8, Width = 480, Children = { countText, bar, pathText } });
-        dlg.CloseButtonText = "Cancel";
+        dlg.CloseButtonText = Loc.T("Common.Cancel");
         dlg.CloseButtonClick += (_, _) => cts.Cancel();
 
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -481,9 +628,9 @@ public sealed partial class MainWindow : Window
             {
                 bar.IsIndeterminate = false;
                 bar.Value = 100.0 * progress.Done / progress.Total;
-                countText.Text = $"{progress.Done:N0} of {progress.Total:N0}";
+                countText.Text = Loc.F("Progress.OfTotal", progress.Done, progress.Total);
             }
-            else countText.Text = progress.Done > 0 ? $"{progress.Done:N0} files" : "";
+            else countText.Text = progress.Done > 0 ? Loc.F("Progress.Files", progress.Done) : "";
             pathText.Text = progress.CurrentPath;
         };
         timer.Start();
@@ -498,7 +645,7 @@ public sealed partial class MainWindow : Window
         dlg.Hide();
         await shown;
         if (error != null && !IsCancellation(error))
-            await ShowMessageAsync(errorTitle, error.Message + (logPath != null ? $"\n\nLog: {logPath}" : ""));
+            await ShowMessageAsync(errorTitle, error.Message + (logPath != null ? "\n\n" + Loc.F("Common.Log", logPath) : ""));
         return result;
     }
 
@@ -512,6 +659,8 @@ public sealed partial class MainWindow : Window
             catch (Exception e) { tcs.SetException(e); }
         }) { IsBackground = true };
         t.SetApartmentState(ApartmentState.STA);
+        t.CurrentCulture = Loc.Culture;
+        t.CurrentUICulture = Loc.Culture;
         t.Start();
         return tcs.Task;
     }
@@ -529,7 +678,7 @@ public sealed partial class MainWindow : Window
     private async Task ShowMessageAsync(string title, string message)
     {
         var dlg = NewDialog(title, message);
-        dlg.CloseButtonText = "OK";
+        dlg.CloseButtonText = Loc.T("Common.OK");
         await dlg.ShowAsync();
     }
 }

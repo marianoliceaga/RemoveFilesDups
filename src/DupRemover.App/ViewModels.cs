@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Globalization;
 using System.Runtime.CompilerServices;
 using DupRemover.Core;
 using Microsoft.UI.Xaml;
@@ -18,8 +17,8 @@ public sealed class FileRowViewModel
     public FileRecord Record { get; }
     public string Path => Record.Path;
     public string SizeText => SizeFormat.Format(Record.Size);
-    public string SizeTooltip => $"{Record.Size:N0} bytes";
-    public string ModifiedText => Record.LastWriteUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
+    public string SizeTooltip => Loc.F("Row.Bytes", Record.Size);
+    public string ModifiedText => Record.LastWriteUtc.ToLocalTime().ToString("g", Loc.Culture);
     public string Sha1 => Record.Sha1 ?? "";
     public Visibility ShowSha1 { get; }
 }
@@ -73,22 +72,36 @@ public sealed class GroupViewModel : ObservableCollection<FileRowViewModel>
     public void RefreshHeader() => Header = Group.Files.Count > 0 ? GroupHeader.Build(Group, Props) : "";
 }
 
-public enum BaseStatus { NoBase, InBase, NotInBase, Skipped }
+public enum CellKind { None, Base, Other, OtherLeftInPlace }
 
-/// <summary>One results group as shown on the "Merge into BASE" screen.</summary>
+/// <summary>One cell of the presence matrix: does this group have a copy in folder #n?</summary>
+public sealed record MatrixCell(CellKind Kind, string Tooltip);
+
+/// <summary>A numbered column / folder: 1 = BASE, 2..N = ticked other folders in the order they were added.</summary>
+public sealed record NumberedFolder(int Number, string Path)
+{
+    public bool IsBase => Number == 1;
+    public string NumberText => Number.ToString();
+}
+
+/// <summary>One results group as a row of the presence matrix.</summary>
 public sealed class BaseGroupViewModel : INotifyPropertyChanged
 {
     private bool _skip;
-    private string? _base;
+    private List<MatrixCell> _cells = [];
+    private string _elsewhere = "";
+    private string _pathsTooltip = "";
 
     public BaseGroupViewModel(GroupViewModel source)
     {
         Source = source;
-        Header = source.Header;
     }
 
     public GroupViewModel Source { get; }
-    public string Header { get; }
+    public string Header => Source.Header;
+
+    /// <summary>After a language change: the header is rebuilt by the source group.</summary>
+    public void RefreshHeader() => OnPropertyChanged(nameof(Header));
     public IEnumerable<string> Paths => Source.Group.Files.Select(f => f.Path);
 
     public event EventHandler? Changed;
@@ -101,46 +114,36 @@ public sealed class BaseGroupViewModel : INotifyPropertyChanged
         {
             if (_skip == value) return;
             _skip = value;
-            Notify();
+            OnPropertyChanged();
             Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
-    public void SetBase(string? basePath)
+    public List<MatrixCell> Cells { get => _cells; private set { _cells = value; OnPropertyChanged(); } }
+
+    /// <summary>Copies outside every numbered folder (they get no number), e.g. "+1 elsewhere".</summary>
+    public string ElsewhereText { get => _elsewhere; private set { _elsewhere = value; OnPropertyChanged(); OnPropertyChanged(nameof(ElsewhereVisibility)); } }
+    public Visibility ElsewhereVisibility => _elsewhere.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public string PathsTooltip { get => _pathsTooltip; private set { _pathsTooltip = value; OnPropertyChanged(); } }
+
+    /// <summary>Folder number of a path (deepest numbered folder containing it), or null.</summary>
+    public static int? NumberOf(string path, IReadOnlyList<NumberedFolder> columns) =>
+        columns.Where(c => PathUtil.IsSameOrUnder(path, c.Path)).OrderByDescending(c => c.Path.Length).Select(c => (int?)c.Number).FirstOrDefault();
+
+    public void SetColumns(IReadOnlyList<NumberedFolder> columns)
     {
-        _base = basePath;
-        Notify();
-    }
-
-    private int InBaseCount => _base == null ? 0 : Paths.Count(p => PathUtil.IsSameOrUnder(p, _base));
-
-    public BaseStatus Status => _skip ? BaseStatus.Skipped : _base == null ? BaseStatus.NoBase
-        : InBaseCount > 0 ? BaseStatus.InBase : BaseStatus.NotInBase;
-
-    public string StatusText
-    {
-        get
+        var numbers = Paths.Select(p => (Path: p, Number: NumberOf(p, columns))).ToList();
+        Cells = columns.Select(c =>
         {
-            int total = Source.Group.Files.Count, inBase = InBaseCount;
-            return Status switch
-            {
-                BaseStatus.Skipped => "Skipped — nothing in this group is touched",
-                BaseStatus.NoBase => "Choose a BASE folder",
-                BaseStatus.InBase => $"{inBase} cop{(inBase == 1 ? "y" : "ies")} in BASE; the {total - inBase} outside BASE are deleted if they're in a merged folder",
-                _ => "No copy in BASE yet; if a copy is in a merged folder, one is moved into BASE and the rest are deleted",
-            };
-        }
-    }
-
-    /// <summary>Paths with a marker for the ones inside BASE.</summary>
-    public List<string> PathLines => Paths.Select(p => (_base != null && PathUtil.IsSameOrUnder(p, _base) ? "BASE   " : "            ") + p).ToList();
-
-    private void Notify()
-    {
-        OnPropertyChanged(nameof(Skip));
-        OnPropertyChanged(nameof(Status));
-        OnPropertyChanged(nameof(StatusText));
-        OnPropertyChanged(nameof(PathLines));
+            var here = numbers.Where(x => x.Number == c.Number).Select(x => x.Path).ToList();
+            if (here.Count == 0) return new MatrixCell(CellKind.None, Loc.F("Matrix.NoCopy", c.Number));
+            var kind = c.IsBase ? CellKind.Base : _skip ? CellKind.OtherLeftInPlace : CellKind.Other;
+            return new MatrixCell(kind, string.Join("\n", here));
+        }).ToList();
+        int outside = numbers.Count(x => x.Number == null);
+        ElsewhereText = outside == 0 ? "" : Loc.F("Matrix.Elsewhere", outside);
+        PathsTooltip = string.Join("\n", numbers.Select(x => $"{(x.Number?.ToString() ?? "–"),2}  {x.Path}"));
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -153,14 +156,18 @@ public sealed class OtherFolderViewModel : INotifyPropertyChanged
     private string _path;
     private bool _include = true;
     private string? _error;
+    private int? _number;
 
-    public OtherFolderViewModel(string path, bool isManual)
+    public OtherFolderViewModel(string path, bool isManual, int order)
     {
         _path = path;
         IsManual = isManual;
+        Order = order;
     }
 
     public bool IsManual { get; }
+    /// <summary>When the folder was added; numbers 2..N follow this order.</summary>
+    public int Order { get; }
     public event EventHandler? Changed;
 
     public string Path
@@ -181,6 +188,15 @@ public sealed class OtherFolderViewModel : INotifyPropertyChanged
         set { if (_error != value) { _error = value; OnPropertyChanged(); OnPropertyChanged(nameof(ErrorVisibility)); } }
     }
 
+    /// <summary>2..N for ticked, valid folders; null (no number) otherwise.</summary>
+    public int? Number
+    {
+        get => _number;
+        set { if (_number != value) { _number = value; OnPropertyChanged(); OnPropertyChanged(nameof(NumberText)); OnPropertyChanged(nameof(NumberVisibility)); } }
+    }
+
+    public string NumberText => _number?.ToString() ?? "";
+    public Visibility NumberVisibility => _number == null ? Visibility.Collapsed : Visibility.Visible;
     public Visibility ErrorVisibility => _error == null ? Visibility.Collapsed : Visibility.Visible;
     public bool IsUsable => _include && _error == null;
 
