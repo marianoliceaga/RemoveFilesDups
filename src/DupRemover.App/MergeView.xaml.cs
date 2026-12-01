@@ -245,7 +245,7 @@ public sealed partial class MergeView : UserControl
             double y = leftTop + i * (cardH + gapY);
             int files = _groups.SelectMany(g => g.Paths).Count(p => BaseGroupViewModel.NumberOf(p, _columns) == c.Number);
             int groups = _groups.Count(g => g.Paths.Any(p => BaseGroupViewModel.NumberOf(p, _columns) == c.Number));
-            var card = Card(false, c.NumberText, c.Path, [Loc.F("Merge.CardCounts", groups, files)], cardW, cardH);
+            var card = Card(false, c.NumberText, c.Path, new[] { Loc.F("Merge.CardCounts", groups, files) }, cardW, cardH);
             Canvas.SetLeft(card, 0);
             Canvas.SetTop(card, y);
             canvas.Children.Add(card);

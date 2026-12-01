@@ -116,7 +116,7 @@ public sealed partial class MainWindow : Window
         Title = Loc.T("App.Title");
         Tr.ApplyAll();
         UpdateLanguageButtons();
-        _tree.RefreshRootNames([.. DriveCatalog.GetSpecialFolders(), .. DriveCatalog.GetDrives()]);
+        _tree.RefreshRootNames(DriveCatalog.GetSpecialFolders().Concat(DriveCatalog.GetDrives()));
         RefreshSources();
 
         foreach (var g in _groups) g.RefreshHeader();
