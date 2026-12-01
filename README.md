@@ -73,3 +73,7 @@ The repository's `nuget.config` points at nuget.org, so the restore works even i
 ## Adding or changing texts
 
 All user-visible texts live in `src/DupRemover.Core/Localization/Strings.cs`, each with an English and a Spanish version. Code uses `Loc.T("Key")` / `Loc.F("Key", args)`; XAML uses `local:Tr.Text="Key"` (also `Tr.Content`, `Tr.Placeholder`, `Tr.Tip`). The tests fail if a key used in the code is missing a translation, if a translation is unused, or if the two languages use different placeholders.
+
+## License
+
+[MIT](LICENSE)

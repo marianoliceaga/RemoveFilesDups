@@ -73,3 +73,7 @@ El `nuget.config` del repositorio apunta a nuget.org, así que la restauración 
 ## Agregar o cambiar textos
 
 Todos los textos visibles están en `src/DupRemover.Core/Localization/Strings.cs`, cada uno en inglés y en español. El código usa `Loc.T("Clave")` / `Loc.F("Clave", args)`; el XAML usa `local:Tr.Text="Clave"` (también `Tr.Content`, `Tr.Placeholder`, `Tr.Tip`). Las pruebas fallan si a una clave usada en el código le falta una traducción, si una traducción no se usa o si los dos idiomas usan marcadores distintos.
+
+## Licencia
+
+[MIT](LICENSE)
