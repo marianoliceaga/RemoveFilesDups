@@ -15,6 +15,9 @@
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
+    <!-- Without this, `dotnet publish` of an unpackaged app leaves out DupRemover.pri (the compiled XAML)
+         and the published exe crashes on start (0xC000027B). -->
+    <EnableMsixTooling>true</EnableMsixTooling>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>true</SelfContained>
     <ImplicitUsings>enable</ImplicitUsings>

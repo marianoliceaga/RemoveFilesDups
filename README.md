@@ -32,6 +32,14 @@ Built with C# / .NET 10 and WinUI 3 (Windows App SDK 2.7), unpackaged and self-c
 - Moves to another drive copy the file, verify the copy's SHA-1, and only then remove the original.
 - Every moved, deleted, skipped and failed file is written to a log (`DupRemover_<date>_<time>.txt`) in the app's folder. If that folder isn't writable, merging is blocked.
 
+## Download
+
+Get `DupRemover-<version>-win-x64.zip` from the [Releases](https://github.com/marianoliceaga/RemoveFilesDups/releases) page. It's a portable version: unzip it into a folder your account can write to (not `Program Files`) and run `DupRemover.exe`. Nothing gets installed. A `.sha256` file next to each zip lets you check the download:
+
+```powershell
+(Get-FileHash .\DupRemover-1.0.0-win-x64.zip -Algorithm SHA256).Hash
+```
+
 ## Requirements
 
 - Windows 10 version 1809 or later, or Windows 11 (x64).
@@ -58,6 +66,20 @@ dotnet publish src\DupRemover.App -c Release -o publish
 ```
 
 Put the published folder somewhere your account can write to (not `Program Files`): the app keeps `settings.json` and its merge logs next to `DupRemover.exe`.
+
+## Making a release
+
+The [Release workflow](.github/workflows/release.yml) runs the tests, publishes the portable version with the version stamped into `DupRemover.exe` (Explorer > Properties > Details), zips it, computes its SHA-256 and publishes a GitHub Release with both files and notes generated from the commits. Start it by pushing a tag:
+
+```powershell
+git tag v1.0.0
+```
+
+```powershell
+git push origin v1.0.0
+```
+
+or from **Actions > Release > Run workflow**, typing the version (e.g. `1.0.0`); the tag is then created on the commit that was built. Versions must look like `1.2.3`.
 
 The repository's `nuget.config` points at nuget.org, so the restore works even if your machine has no NuGet sources configured.
 

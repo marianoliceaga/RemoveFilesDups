@@ -32,6 +32,14 @@ Hecha con C# / .NET 10 y WinUI 3 (Windows App SDK 2.7), sin empaquetar y autocon
 - Al mover a otra unidad, el archivo se copia, se verifica el SHA-1 de la copia y solo entonces se quita el original.
 - Cada archivo movido, eliminado, omitido o fallido queda en un registro (`DupRemover_<fecha>_<hora>.txt`) en la carpeta de la aplicación. Si no se puede escribir en esa carpeta, la combinación se bloquea.
 
+## Descarga
+
+Descarga `DupRemover-<versión>-win-x64.zip` desde la página de [Releases](https://github.com/marianoliceaga/RemoveFilesDups/releases). Es una versión portátil: descomprímela en una carpeta donde tu cuenta pueda escribir (no en `Archivos de programa`) y ejecuta `DupRemover.exe`. No se instala nada. Junto a cada zip hay un archivo `.sha256` para comprobar la descarga:
+
+```powershell
+(Get-FileHash .\DupRemover-1.0.0-win-x64.zip -Algorithm SHA256).Hash
+```
+
 ## Requisitos
 
 - Windows 10 versión 1809 o posterior, o Windows 11 (x64).
@@ -58,6 +66,20 @@ dotnet publish src\DupRemover.App -c Release -o publish
 ```
 
 Coloca la carpeta publicada donde tu cuenta pueda escribir (no en `Program Files`): la aplicación guarda `settings.json` y sus registros de combinación junto a `DupRemover.exe`.
+
+## Publicar una versión
+
+El [flujo de trabajo Release](.github/workflows/release.yml) ejecuta las pruebas, publica la versión portátil con el número de versión grabado en `DupRemover.exe` (Explorador > Propiedades > Detalles), la comprime, calcula su SHA-256 y publica una GitHub Release con ambos archivos y notas generadas a partir de los commits. Se inicia al subir una etiqueta:
+
+```powershell
+git tag v1.0.0
+```
+
+```powershell
+git push origin v1.0.0
+```
+
+o desde **Actions > Release > Run workflow**, escribiendo la versión (p. ej. `1.0.0`); en ese caso la etiqueta se crea en el commit que se compiló. Las versiones deben tener la forma `1.2.3`.
 
 El `nuget.config` del repositorio apunta a nuget.org, así que la restauración funciona aunque tu equipo no tenga orígenes de NuGet configurados.
 
